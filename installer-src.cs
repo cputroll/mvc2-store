@@ -1019,7 +1019,7 @@ namespace MvC2Setup
 
     internal static class Program
     {
-        internal const string LauncherVersion = "1.2.0";
+        internal const string LauncherVersion = "1.2.1";
         internal const string GameVersion = "v1.1.4";
         internal const string UpdateManifestUrl = "https://github.com/cputroll/mvc2-store/releases/latest/download/manifest.json";
         internal const int UpdateCheckTimeoutMs = 8000;
@@ -1037,8 +1037,8 @@ namespace MvC2Setup
         internal const string InputModeSdl3 = "sdl3";
         internal const string InputModeXInput = "xinput";
 
-        internal const string DefaultRoomServerUrl = "http://161.153.32.156:8090";
-        internal const string DefaultNetRelay = "161.153.32.156:7100";
+        internal const string DefaultRoomServerUrl = "http://158.101.16.142:8090";
+        internal const string DefaultNetRelay = "158.101.16.142:7100";
         internal const int RoomPollIntervalMs = 350;
         internal const int RoomPollTimeoutMs = 20000;
         internal const int RoomRefreshIntervalMs = 5 * 60 * 1000;

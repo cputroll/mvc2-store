@@ -9,13 +9,14 @@ One-click Windows installer and launcher for the **Marvel vs. Capcom 2** NAOMI a
 - Latest installer: https://github.com/cputroll/mvc2-store/releases/latest/download/mvc2-installer.exe
 - Release manifest: https://github.com/cputroll/mvc2-store/releases/latest/download/manifest.json
 
-## What's new in v1.2.0
+## What's new in v1.2.1
 
+- **Room server & relay moved to vps3 (`158.101.16.142`):** 3-digit room registry (`http://158.101.16.142:8090`) and UDP game relay (`158.101.16.142:7100`) now run on `158.101.16.142`.
 - **Automatic self-update:** ~1.5 s after the launcher opens, it checks `releases/latest/download/manifest.json` in the background (non-blocking, 8 s timeout, silent when offline). When a newer version is available, a slim banner appears at the top with a gold **Update now** button and **Later** dismiss.
 - **Verified in-place update:** clicking **Update now** downloads the new installer with live progress, verifies its SHA-256 against the manifest, launches the new exe with `/applyupdate`, replaces the running exe (and best-effort updates known sibling copies at `C:\Games\MvC2\MvC2-Setup.exe` and the Desktop), and restarts automatically.
-- **Version footer & manual check:** the bottom bar shows `Launcher v1.2.0` alongside a **Check for updates** link.
-- **Note for existing installs:** v1.1.1 and older have no built-in updater, so existing copies need one manual run of v1.2.0; all future releases update automatically.
-- **Everything from v1.1.1:** 3-digit room codes (`000`–`999`) via the community relay (`161.153.32.156:7100` / `http://161.153.32.156:8090`), backward-compatible Join (full codes / `IP:PORT` / `mvc2://join/...`), dark single-window DPI-aware UI, **Controller input** toggle (**SDL3 (All pads)** vs **XInput (Xbox)**), prepacked `mvsc2.zip` arcade ROM, and game build `v1.1.4`.
+- **Version footer & manual check:** the bottom bar shows `Launcher v1.2.1` alongside a **Check for updates** link.
+- **Note for existing installs:** `v1.2.0` updates itself automatically via the Update banner; `v1.1.1` and older need one manual run.
+- **Everything from earlier releases:** 3-digit room codes (`000`–`999`) via the community relay (`158.101.16.142:7100` / `http://158.101.16.142:8090`), backward-compatible Join (full codes / `IP:PORT` / `mvc2://join/...`), dark single-window DPI-aware UI, **Controller input** toggle (**SDL3 (All pads)** vs **XInput (Xbox)**), prepacked `mvsc2.zip` arcade ROM, and game build `v1.1.4`.
 
 ## How to use
 
@@ -27,8 +28,8 @@ One-click Windows installer and launcher for the **Marvel vs. Capcom 2** NAOMI a
 
 ## 3-digit room codes
 
-- **Room registry:** `http://161.153.32.156:8090` (`POST /api/room`, `GET /api/room/<pin>`, `GET /health`; 20-minute TTL refreshed every 5 minutes while the host game stays open)
-- **Game relay:** `161.153.32.156:7100` (`MVC2_NET_RELAY`, UDP; outbound internet only — no router port forwarding required)
+- **Room registry:** `http://158.101.16.142:8090` (`POST /api/room`, `GET /api/room/<pin>`, `GET /health`; 20-minute TTL refreshed every 5 minutes while the host game stays open)
+- **Game relay:** `158.101.16.142:7100` (`MVC2_NET_RELAY`, UDP; outbound internet only — no router port forwarding required)
 - **Host:** click **Host a game (online / LAN)** -> launcher starts `mvc2.exe --host 7000` with the community relay, reads the session code from `mvc2.log`, registers it, and shows your 3-digit PIN with a **Copy code** button.
 - **Join:** enter the 3-digit room code in **Join with a code** (spaces and dashes are ignored) and click **Join**. Full 18-char codes, `IP:PORT`, and `mvc2://join/...` continue to work directly.
 
@@ -50,7 +51,7 @@ Manifest schema:
 
 ```json
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "exe": "mvc2-installer.exe",
   "sha256": "<64-hex-sha256-of-mvc2-installer.exe>",
   "url": "https://github.com/cputroll/mvc2-store/releases/latest/download/mvc2-installer.exe",
