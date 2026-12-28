@@ -1030,10 +1030,39 @@ namespace MvC2Setup
         internal const string InputModeSdl3 = "sdl3";
         internal const string InputModeXInput = "xinput";
 
+        internal const string DefaultRoomServerUrl = "http://161.153.32.156:8090";
+        internal const string DefaultNetRelay = "161.153.32.156:7100";
+        internal const int RoomPollIntervalMs = 350;
+        internal const int RoomPollTimeoutMs = 20000;
+        internal const int RoomRefreshIntervalMs = 5 * 60 * 1000;
+        internal const int RoomHttpTimeoutMs = 8000;
+
         internal const string HostHintMessage =
-            "Your game code appears on screen — press Ctrl+C in game to copy it and send it to your friend.";
+            "Hosting through the community relay — share your 3-digit room code with your friend.";
         internal const string LobbyHintMessage =
             "In game press F1 then Tab -> NETPLAY -> Play online. First time sign in by QR code or web address.";
+        internal const string RoomServerUnreachableMessage =
+            "Room server unreachable — try LAN or the Online lobby";
+        internal const string RoomNotFoundMessage =
+            "No room with that code — check the 3 digits";
+        internal const string RoomShareInstruction =
+            "Share this code with your friend — they join with it on their launcher's Join with a code";
+
+        private static readonly Regex ThreeDigitPinRegex = new Regex(
+            @"^\d{3}$",
+            RegexOptions.Compiled);
+
+        private static readonly Regex LogRelayCodeRegex = new Regex(
+            @"this side's code\s+([0-9A-Z]{6}-[0-9A-Z]{6}-[0-9A-Z]{6})",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        private static readonly Regex JsonPinRegex = new Regex(
+            @"""pin""\s*:\s*""?(\d{3})""?",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        private static readonly Regex JsonCodeRegex = new Regex(
+            @"""code""\s*:\s*""([^""]+)""",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         private static readonly Regex HostCodeRegex = new Regex(
             @"^\d{5,8}-[A-Za-z0-9]{5,8}-[A-Za-z0-9]{5,8}$",
@@ -1100,8 +1129,40 @@ namespace MvC2Setup
         {
             public PlayMode Mode;
             public string Arguments;
+            public string RoomPin;
+            public bool UseRelay;
             public string HintTitle;
             public string HintMessage;
+        }
+
+        internal enum RoomLookupStatus
+        {
+            Ok,
+            NotFound,
+            Unreachable
+        }
+
+        internal sealed class RoomRegisterResult
+        {
+            public bool Success;
+            public string Pin;
+            public string ErrorDetail;
+        }
+
+        internal sealed class RoomLookupResult
+        {
+            public RoomLookupStatus Status;
+            public string Code;
+            public string ErrorDetail;
+        }
+
+        internal sealed class LogSnapshot
+        {
+            public string LogPath;
+            public bool Existed;
+            public long Length;
+            public DateTime LastWriteUtc;
+            public string FirstLine;
         }
 
         internal sealed class SetupProgressInfo
@@ -1182,15 +1243,88 @@ namespace MvC2Setup
                     return 1;
                 }
 
+                if (cliPlan != null)
+                {
+                    if (cliPlan.Mode == PlayMode.Host)
+                    {
+                        Console.WriteLine("mode=host");
+                        Console.WriteLine("launch_args=" + cliPlan.Arguments);
+                        Console.WriteLine("MVC2_NET_RELAY=" + GetNetRelayAddress());
+                        Console.WriteLine("MVC2_LOG=on");
+                        Console.WriteLine("room_server=" + GetRoomServerUrl());
+                        return 0;
+                    }
+
+                    if (cliPlan.Mode == PlayMode.JoinCode && !string.IsNullOrEmpty(cliPlan.RoomPin))
+                    {
+                        Console.WriteLine("mode=join_pin");
+                        Console.WriteLine("room_server=" + GetRoomServerUrl());
+                        Console.WriteLine("room_pin=" + cliPlan.RoomPin);
+                        RoomLookupResult lookup = ResolveRoomPin(cliPlan.RoomPin);
+                        if (lookup.Status == RoomLookupStatus.Ok)
+                        {
+                            Console.WriteLine("room_lookup_status=ok");
+                            Console.WriteLine("room_resolved_code=" + lookup.Code);
+                            Console.WriteLine("launch_args=--join " + lookup.Code);
+                            return 0;
+                        }
+                        if (lookup.Status == RoomLookupStatus.NotFound)
+                        {
+                            Console.WriteLine("room_lookup_status=not_found");
+                            Console.WriteLine("room_error=" + RoomNotFoundMessage);
+                            return 2;
+                        }
+                        Console.WriteLine("room_lookup_status=unreachable");
+                        Console.WriteLine("room_error=" + RoomServerUnreachableMessage);
+                        if (!string.IsNullOrEmpty(lookup.ErrorDetail))
+                        {
+                            Console.WriteLine("room_detail=" + lookup.ErrorDetail);
+                        }
+                        return 3;
+                    }
+
+                    Console.WriteLine("mode=" + cliPlan.Mode.ToString().ToLowerInvariant());
+                    Console.WriteLine("launch_args=" + (cliPlan.Arguments ?? string.Empty));
+                }
+
                 return 0;
             }
 
             // Direct CLI /mode launch when already installed and no /rom or /page override
             if (cliPlan != null && string.IsNullOrEmpty(options.RomPath) && string.IsNullOrEmpty(options.PageOverride) && IsInstalledAndRomReady())
             {
+                if (cliPlan.Mode == PlayMode.Host)
+                {
+                    using (var hostForm = new MainForm(options, cliPlan))
+                    {
+                        Application.Run(hostForm);
+                        return hostForm.ExitCode;
+                    }
+                }
+
                 try
                 {
-                    LaunchGame(mvc2Exe, InstallDir, cliPlan.Arguments);
+                    string launchArgs = cliPlan.Arguments;
+                    if (cliPlan.Mode == PlayMode.JoinCode && !string.IsNullOrEmpty(cliPlan.RoomPin))
+                    {
+                        RoomLookupResult lookup = ResolveRoomPin(cliPlan.RoomPin);
+                        if (lookup.Status == RoomLookupStatus.Ok)
+                        {
+                            launchArgs = "--join " + lookup.Code;
+                        }
+                        else if (lookup.Status == RoomLookupStatus.NotFound)
+                        {
+                            ShowError(RoomNotFoundMessage);
+                            return 2;
+                        }
+                        else
+                        {
+                            ShowError(RoomServerUnreachableMessage);
+                            return 3;
+                        }
+                    }
+
+                    LaunchGame(mvc2Exe, InstallDir, launchArgs);
                     return 0;
                 }
                 catch (Exception ex)
@@ -1426,27 +1560,53 @@ namespace MvC2Setup
                     {
                         Mode = PlayMode.Host,
                         Arguments = "--host 7000",
+                        UseRelay = true,
                         HintTitle = "Hosting a Game",
                         HintMessage = HostHintMessage
                     };
 
                 case PlayMode.JoinCode:
-                    string clean = NormalizeJoinTarget(joinTarget);
+                    if (string.IsNullOrWhiteSpace(joinTarget))
+                    {
+                        throw new ArgumentException("Type the 3-digit room code your friend shared.");
+                    }
+
+                    string pin;
+                    if (TryExtractThreeDigitPin(joinTarget, out pin))
+                    {
+                        return new LaunchPlan
+                        {
+                            Mode = PlayMode.JoinCode,
+                            RoomPin = pin,
+                            Arguments = null,
+                            HintTitle = null,
+                            HintMessage = null
+                        };
+                    }
+
+                    string rawTrim = joinTarget.Trim();
+                    bool isUri = rawTrim.StartsWith("mvc2://join/", StringComparison.OrdinalIgnoreCase);
+                    string clean = NormalizeJoinTarget(rawTrim);
                     if (string.IsNullOrEmpty(clean))
                     {
-                        throw new ArgumentException("Please enter your friend's game code or IP:PORT first.");
+                        throw new ArgumentException("Type the 3-digit room code your friend shared.");
                     }
                     if (ContainsWhitespaceOrQuote(clean))
                     {
                         throw new ArgumentException("Game code cannot contain spaces or quotes.");
                     }
-                    return new LaunchPlan
+                    if (isUri || clean.IndexOf('-') >= 0 || IsIpPortTarget(clean))
                     {
-                        Mode = PlayMode.JoinCode,
-                        Arguments = "--join " + clean,
-                        HintTitle = null,
-                        HintMessage = null
-                    };
+                        return new LaunchPlan
+                        {
+                            Mode = PlayMode.JoinCode,
+                            RoomPin = null,
+                            Arguments = "--join " + clean,
+                            HintTitle = null,
+                            HintMessage = null
+                        };
+                    }
+                    throw new ArgumentException("Enter a 3-digit room code (e.g. 482) — or a full game code / IP:PORT.");
 
                 case PlayMode.Lan:
                     return new LaunchPlan
@@ -1501,17 +1661,46 @@ namespace MvC2Setup
             return false;
         }
 
-        internal static bool LooksLikeJoinTarget(string text)
+        internal static bool TryExtractThreeDigitPin(string raw, out string pin)
         {
-            string clean = NormalizeJoinTarget(text);
-            if (string.IsNullOrEmpty(clean) || clean.Length > 80)
+            pin = null;
+            if (string.IsNullOrWhiteSpace(raw))
             {
                 return false;
             }
 
-            if (HostCodeRegex.IsMatch(clean))
+            string trimmed = raw.Trim();
+            if (trimmed.StartsWith("mvc2://join/", StringComparison.OrdinalIgnoreCase))
             {
+                return false;
+            }
+
+            var sb = new StringBuilder(trimmed.Length);
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char c = trimmed[i];
+                if (c == ' ' || c == '\t' || c == '-' || c == '\u2013' || c == '\u2014')
+                {
+                    continue;
+                }
+                sb.Append(c);
+            }
+
+            string stripped = sb.ToString();
+            if (ThreeDigitPinRegex.IsMatch(stripped))
+            {
+                pin = stripped;
                 return true;
+            }
+
+            return false;
+        }
+
+        internal static bool IsIpPortTarget(string clean)
+        {
+            if (string.IsNullOrEmpty(clean))
+            {
+                return false;
             }
 
             Match ipv4 = Ipv4PortRegex.Match(clean);
@@ -1542,6 +1731,39 @@ namespace MvC2Setup
             return false;
         }
 
+        internal static bool LooksLikeJoinTarget(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return false;
+            }
+
+            string trimmed = text.Trim();
+            if (trimmed.Length > 80)
+            {
+                return false;
+            }
+
+            string pin;
+            if (trimmed.Length <= 7 && TryExtractThreeDigitPin(trimmed, out pin))
+            {
+                return true;
+            }
+
+            string clean = NormalizeJoinTarget(trimmed);
+            if (string.IsNullOrEmpty(clean) || clean.Length > 80)
+            {
+                return false;
+            }
+
+            if (HostCodeRegex.IsMatch(clean))
+            {
+                return true;
+            }
+
+            return IsIpPortTarget(clean);
+        }
+
         internal static string TryGetJoinTargetFromClipboard()
         {
             try
@@ -1551,14 +1773,323 @@ namespace MvC2Setup
                     return null;
                 }
                 string text = Clipboard.GetText();
-                if (LooksLikeJoinTarget(text))
+                if (!LooksLikeJoinTarget(text))
                 {
-                    return NormalizeJoinTarget(text);
+                    return null;
+                }
+                string pin;
+                if (TryExtractThreeDigitPin(text, out pin))
+                {
+                    return pin;
+                }
+                return NormalizeJoinTarget(text);
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
+        internal static string GetRoomServerUrl()
+        {
+            string env = Environment.GetEnvironmentVariable("MVC2_ROOM_SERVER");
+            if (!string.IsNullOrWhiteSpace(env))
+            {
+                return env.Trim().TrimEnd('/');
+            }
+            return DefaultRoomServerUrl;
+        }
+
+        internal static string GetNetRelayAddress()
+        {
+            string env = Environment.GetEnvironmentVariable("MVC2_NET_RELAY");
+            if (!string.IsNullOrWhiteSpace(env))
+            {
+                return env.Trim();
+            }
+            return DefaultNetRelay;
+        }
+
+        internal static Dictionary<string, string> GetHostRelayEnvOverrides()
+        {
+            var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            env["MVC2_NET_RELAY"] = GetNetRelayAddress();
+            env["MVC2_LOG"] = "on";
+            return env;
+        }
+
+        private static string JsonEscape(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+            {
+                return string.Empty;
+            }
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        }
+
+        internal static RoomRegisterResult RegisterRoomCode(string relayCode)
+        {
+            if (string.IsNullOrWhiteSpace(relayCode))
+            {
+                return new RoomRegisterResult { Success = false, ErrorDetail = "Empty relay code." };
+            }
+
+            string url = GetRoomServerUrl() + "/api/room";
+            string body = "{\"code\":\"" + JsonEscape(relayCode.Trim()) + "\"}";
+            byte[] payload = Encoding.UTF8.GetBytes(body);
+
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "POST";
+                req.ContentType = "application/json";
+                req.Accept = "application/json";
+                req.UserAgent = "MvC2-Launcher/1.1.1";
+                req.Timeout = RoomHttpTimeoutMs;
+                req.ReadWriteTimeout = RoomHttpTimeoutMs;
+                req.Proxy = null;
+                req.KeepAlive = false;
+                req.ContentLength = payload.Length;
+
+                using (Stream reqStream = req.GetRequestStream())
+                {
+                    reqStream.Write(payload, 0, payload.Length);
+                }
+
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream respStream = resp.GetResponseStream())
+                using (var reader = new StreamReader(respStream, Encoding.UTF8))
+                {
+                    string respText = reader.ReadToEnd();
+                    Match m = JsonPinRegex.Match(respText ?? string.Empty);
+                    if (m.Success)
+                    {
+                        return new RoomRegisterResult
+                        {
+                            Success = true,
+                            Pin = m.Groups[1].Value
+                        };
+                    }
+                    return new RoomRegisterResult
+                    {
+                        Success = false,
+                        ErrorDetail = "Invalid response from room server."
+                    };
+                }
+            }
+            catch (Exception ex)
+            {
+                return new RoomRegisterResult
+                {
+                    Success = false,
+                    ErrorDetail = ex.Message
+                };
+            }
+        }
+
+        internal static RoomLookupResult ResolveRoomPin(string pin)
+        {
+            string normalized;
+            if (!TryExtractThreeDigitPin(pin, out normalized))
+            {
+                return new RoomLookupResult
+                {
+                    Status = RoomLookupStatus.NotFound,
+                    ErrorDetail = "Invalid 3-digit PIN."
+                };
+            }
+
+            string url = GetRoomServerUrl() + "/api/room/" + normalized;
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.Accept = "application/json";
+                req.UserAgent = "MvC2-Launcher/1.1.1";
+                req.Timeout = RoomHttpTimeoutMs;
+                req.ReadWriteTimeout = RoomHttpTimeoutMs;
+                req.Proxy = null;
+                req.KeepAlive = false;
+
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream respStream = resp.GetResponseStream())
+                using (var reader = new StreamReader(respStream, Encoding.UTF8))
+                {
+                    string respText = reader.ReadToEnd();
+                    Match m = JsonCodeRegex.Match(respText ?? string.Empty);
+                    if (m.Success)
+                    {
+                        string code = m.Groups[1].Value.Trim();
+                        if (!string.IsNullOrEmpty(code) && !ContainsWhitespaceOrQuote(code))
+                        {
+                            return new RoomLookupResult
+                            {
+                                Status = RoomLookupStatus.Ok,
+                                Code = code
+                            };
+                        }
+                    }
+                    return new RoomLookupResult
+                    {
+                        Status = RoomLookupStatus.Unreachable,
+                        ErrorDetail = "Unexpected response from room server."
+                    };
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse httpResp = wex.Response as HttpWebResponse;
+                if (httpResp != null)
+                {
+                    try
+                    {
+                        if (httpResp.StatusCode == HttpStatusCode.NotFound)
+                        {
+                            return new RoomLookupResult
+                            {
+                                Status = RoomLookupStatus.NotFound,
+                                ErrorDetail = "404 Not Found"
+                            };
+                        }
+                        return new RoomLookupResult
+                        {
+                            Status = RoomLookupStatus.Unreachable,
+                            ErrorDetail = "HTTP " + ((int)httpResp.StatusCode).ToString()
+                        };
+                    }
+                    finally
+                    {
+                        httpResp.Close();
+                    }
+                }
+                return new RoomLookupResult
+                {
+                    Status = RoomLookupStatus.Unreachable,
+                    ErrorDetail = wex.Message
+                };
+            }
+            catch (Exception ex)
+            {
+                return new RoomLookupResult
+                {
+                    Status = RoomLookupStatus.Unreachable,
+                    ErrorDetail = ex.Message
+                };
+            }
+        }
+
+        private static string ReadFirstLineShared(string path)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    return sr.ReadLine() ?? string.Empty;
+                }
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        internal static LogSnapshot CaptureLogSnapshot(string installDir)
+        {
+            string logPath = Path.Combine(installDir, "mvc2.log");
+            var snap = new LogSnapshot
+            {
+                LogPath = logPath,
+                Existed = false,
+                Length = 0,
+                LastWriteUtc = DateTime.MinValue,
+                FirstLine = string.Empty
+            };
+
+            try
+            {
+                if (File.Exists(logPath))
+                {
+                    var fi = new FileInfo(logPath);
+                    snap.Existed = true;
+                    snap.Length = fi.Length;
+                    snap.LastWriteUtc = fi.LastWriteTimeUtc;
+                    snap.FirstLine = ReadFirstLineShared(logPath);
                 }
             }
             catch
             {
             }
+
+            return snap;
+        }
+
+        internal static string TryReadRelayCodeFromLog(LogSnapshot pre)
+        {
+            if (pre == null || string.IsNullOrEmpty(pre.LogPath) || !File.Exists(pre.LogPath))
+            {
+                return null;
+            }
+
+            try
+            {
+                using (var fs = new FileStream(pre.LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    long curLen = fs.Length;
+                    if (curLen <= 0)
+                    {
+                        return null;
+                    }
+
+                    long startOffset = 0;
+                    if (pre.Existed)
+                    {
+                        if (curLen < pre.Length)
+                        {
+                            // Log was rotated/truncated for the new run
+                            startOffset = 0;
+                        }
+                        else
+                        {
+                            string curFirst = ReadFirstLineShared(pre.LogPath);
+                            if (!string.Equals(curFirst, pre.FirstLine, StringComparison.Ordinal))
+                            {
+                                // New log file created by mvc2.exe
+                                startOffset = 0;
+                            }
+                            else if (curLen > pre.Length)
+                            {
+                                // Appended to existing log
+                                startOffset = pre.Length;
+                            }
+                            else
+                            {
+                                // Same file, no new content yet
+                                return null;
+                            }
+                        }
+                    }
+
+                    if (startOffset > 0 && startOffset < curLen)
+                    {
+                        fs.Seek(startOffset, SeekOrigin.Begin);
+                    }
+
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        string text = sr.ReadToEnd();
+                        MatchCollection matches = LogRelayCodeRegex.Matches(text);
+                        if (matches.Count > 0)
+                        {
+                            return matches[matches.Count - 1].Groups[1].Value.ToUpperInvariant();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
             return null;
         }
 
@@ -2448,7 +2979,16 @@ namespace MvC2Setup
             }
         }
 
-        internal static void LaunchGame(string exePath, string workingDir, string arguments)
+        internal static Process LaunchGame(string exePath, string workingDir, string arguments)
+        {
+            return LaunchGame(exePath, workingDir, arguments, null);
+        }
+
+        internal static Process LaunchGame(
+            string exePath,
+            string workingDir,
+            string arguments,
+            Dictionary<string, string> extraEnv)
         {
             var psi = new ProcessStartInfo
             {
@@ -2468,7 +3008,15 @@ namespace MvC2Setup
                 psi.EnvironmentVariables[kv.Key] = kv.Value;
             }
 
-            Process.Start(psi);
+            if (extraEnv != null)
+            {
+                foreach (KeyValuePair<string, string> kv in extraEnv)
+                {
+                    psi.EnvironmentVariables[kv.Key] = kv.Value;
+                }
+            }
+
+            return Process.Start(psi);
         }
     }
 
@@ -2481,9 +3029,15 @@ namespace MvC2Setup
         {
             None,
             Error,
+            Warn,
             Success,
             Info
         }
+
+        private const string DefaultHostTileSubtitle =
+            "Creates a 3-digit room code via the community relay — no port forwarding needed.";
+        private const string DefaultJoinHintText =
+            "Type the 3-digit room code your friend shared";
 
         private readonly Program.CliOptions _options;
         private readonly Program.LaunchPlan _pendingCliPlan;
@@ -2511,10 +3065,39 @@ namespace MvC2Setup
         // Home (installed) controls
         private RoundedTextInput _joinInput;
         private Label _joinHintLabel;
+        private RoundButton _joinButton;
         private RoundButton _playSingleButton;
         private SegmentedToggle _inputModeToggle;
         private Label _inputModeDescLabel;
         private bool _suppressInputToggleWrite;
+        private bool _isJoinLookupInProgress;
+
+        // Home multiplayer tiles + Host Room panel
+        private ActionTileButton _hostTile;
+        private ActionTileButton _lanTile;
+        private ActionTileButton _lobbyTile;
+        private PanelCard _roomPanel;
+        private Label _roomEyebrowLabel;
+        private RoundButton _roomCloseBtn;
+        private Panel _roomLoadingBox;
+        private Label _roomLoadingTitle;
+        private Label _roomLoadingDetail;
+        private GoldProgressBar _roomLoadingBar;
+        private Panel _roomActiveBox;
+        private Label _roomPinLabel;
+        private RoundButton _roomCopyBtn;
+        private Label _roomShareLabel;
+        private Label _roomStatusNote;
+
+        // Runtime host room state
+        private CancellationTokenSource _hostFlowCts;
+        private Process _activeHostProcess;
+        private string _activeRoomPin;
+        private string _activeRelayCode;
+        private DateTime _lastRoomRefreshUtc;
+        private bool _roomRefreshInFlight;
+        private System.Windows.Forms.Timer _roomWatchTimer;
+        private System.Windows.Forms.Timer _copyResetTimer;
 
         // Install page controls
         private Label _installStepHeading;
@@ -2634,6 +3217,29 @@ namespace MvC2Setup
                     _installCts.Dispose();
                     _installCts = null;
                 }
+                if (_hostFlowCts != null)
+                {
+                    try { _hostFlowCts.Cancel(); } catch { }
+                    _hostFlowCts.Dispose();
+                    _hostFlowCts = null;
+                }
+                if (_roomWatchTimer != null)
+                {
+                    try { _roomWatchTimer.Stop(); } catch { }
+                    _roomWatchTimer.Dispose();
+                    _roomWatchTimer = null;
+                }
+                if (_copyResetTimer != null)
+                {
+                    try { _copyResetTimer.Stop(); } catch { }
+                    _copyResetTimer.Dispose();
+                    _copyResetTimer = null;
+                }
+                if (_activeHostProcess != null)
+                {
+                    try { _activeHostProcess.Dispose(); } catch { }
+                    _activeHostProcess = null;
+                }
                 for (int i = 0; i < _ownedFonts.Count; i++)
                 {
                     try { _ownedFonts[i].Dispose(); } catch { }
@@ -2673,6 +3279,12 @@ namespace MvC2Setup
                 if (_options.PageOverride.Equals("install", StringComparison.OrdinalIgnoreCase))
                 {
                     ShowInstallPreview();
+                    return;
+                }
+                if (_options.PageOverride.Equals("room", StringComparison.OrdinalIgnoreCase))
+                {
+                    ShowHomePage();
+                    ShowRoomPreview("482");
                     return;
                 }
                 if (_options.PageOverride.Equals("home", StringComparison.OrdinalIgnoreCase))
@@ -2731,6 +3343,11 @@ namespace MvC2Setup
                     });
                 }
                 ShowHomePage();
+                if (_pendingCliPlan != null && _pendingCliPlan.Mode == Program.PlayMode.Host)
+                {
+                    StartHostRoomFlow();
+                    return;
+                }
                 TryAutoFillClipboard(true);
                 return;
             }
@@ -3015,16 +3632,17 @@ namespace MvC2Setup
             joinLabel.Font = MakeFont("Segoe UI", 10.5f, FontStyle.Bold);
             joinLabel.ForeColor = Theme.TextPrimary;
             joinLabel.BackColor = Theme.InsetBg;
-            joinLabel.Bounds = new Rectangle(jpPad, S(12), S(160), S(22));
+            joinLabel.Bounds = new Rectangle(jpPad, S(12), S(136), S(22));
 
             _joinHintLabel = new Label();
-            _joinHintLabel.Text = "Code, IP:PORT, or mvc2://join/...";
+            _joinHintLabel.UseMnemonic = false;
+            _joinHintLabel.Text = DefaultJoinHintText;
             _joinHintLabel.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Regular);
             _joinHintLabel.ForeColor = Theme.TextDim;
             _joinHintLabel.BackColor = Theme.InsetBg;
             _joinHintLabel.TextAlign = ContentAlignment.MiddleRight;
             _joinHintLabel.AutoEllipsis = true;
-            _joinHintLabel.Bounds = new Rectangle(jpPad + S(164), S(13), jpW - S(164), S(20));
+            _joinHintLabel.Bounds = new Rectangle(jpPad + S(140), S(13), jpW - S(140), S(20));
 
             int btnJoinW = S(86);
             int btnPasteW = S(70);
@@ -3035,9 +3653,9 @@ namespace MvC2Setup
 
             _joinInput = new RoundedTextInput(
                 _dpiScale,
-                MakeFont("Consolas", 11.0f, FontStyle.Regular),
-                MakeFont("Segoe UI", 9.25f, FontStyle.Regular));
-            _joinInput.PlaceholderText = "600010-302N4H-MASW94 or 192.168.1.10:7000";
+                MakeFont("Consolas", 12.0f, FontStyle.Bold),
+                MakeFont("Segoe UI", 9.5f, FontStyle.Regular));
+            _joinInput.PlaceholderText = "482";
             _joinInput.Bounds = new Rectangle(jpPad, rowYJoin, inputW, rowHJoin);
             _joinInput.EnterPressed += delegate
             {
@@ -3055,13 +3673,13 @@ namespace MvC2Setup
                 OnPasteClicked();
             };
 
-            var joinBtn = new RoundButton();
-            joinBtn.Text = "Join";
-            joinBtn.IsPrimary = true;
-            joinBtn.CornerRadius = S(9);
-            joinBtn.Font = MakeFont("Segoe UI", 10.0f, FontStyle.Bold);
-            joinBtn.Bounds = new Rectangle(pasteBtn.Right + rowGap, rowYJoin, btnJoinW, rowHJoin);
-            joinBtn.Click += delegate
+            _joinButton = new RoundButton();
+            _joinButton.Text = "Join";
+            _joinButton.IsPrimary = true;
+            _joinButton.CornerRadius = S(9);
+            _joinButton.Font = MakeFont("Segoe UI", 10.0f, FontStyle.Bold);
+            _joinButton.Bounds = new Rectangle(pasteBtn.Right + rowGap, rowYJoin, btnJoinW, rowHJoin);
+            _joinButton.Click += delegate
             {
                 OnJoinCodeClicked();
             };
@@ -3070,60 +3688,193 @@ namespace MvC2Setup
             joinPanel.Controls.Add(_joinHintLabel);
             joinPanel.Controls.Add(_joinInput);
             joinPanel.Controls.Add(pasteBtn);
-            joinPanel.Controls.Add(joinBtn);
+            joinPanel.Controls.Add(_joinButton);
 
             // Section 2: Action tiles (Host, LAN, Online Lobby)
-            int tileY = joinPanel.Bottom + S(12);
+            int tilesStartY = joinPanel.Bottom + S(12);
+            int tileY = tilesStartY;
             int tileGap = S(10);
             int tileH = S(78);
 
             Font tileTitleFont = MakeFont("Segoe UI", 10.75f, FontStyle.Bold);
             Font tileSubFont = MakeFont("Segoe UI", 8.75f, FontStyle.Regular);
 
-            var hostTile = new ActionTileButton(_dpiScale);
-            hostTile.TitleText = "Host a game (online / LAN)";
-            hostTile.SubtitleText = "Starts a session (--host 7000). Your game code appears on screen — Ctrl+C copies it.";
-            hostTile.TitleFont = tileTitleFont;
-            hostTile.SubtitleFont = tileSubFont;
-            hostTile.AccessibleName = hostTile.TitleText;
-            hostTile.Bounds = new Rectangle(fPad, tileY, fInnerW, tileH);
-            hostTile.Click += delegate
+            _hostTile = new ActionTileButton(_dpiScale);
+            _hostTile.TitleText = "Host a game (online / LAN)";
+            _hostTile.SubtitleText = DefaultHostTileSubtitle;
+            _hostTile.TitleFont = tileTitleFont;
+            _hostTile.SubtitleFont = tileSubFont;
+            _hostTile.AccessibleName = _hostTile.TitleText;
+            _hostTile.Bounds = new Rectangle(fPad, tileY, fInnerW, tileH);
+            _hostTile.Click += delegate
             {
-                TryLaunchFromUi(Program.BuildLaunchPlan(Program.PlayMode.Host, null));
+                OnHostTileClicked();
             };
             tileY += tileH + tileGap;
 
-            var lanTile = new ActionTileButton(_dpiScale);
-            lanTile.TitleText = "Join on this network (LAN)";
-            lanTile.SubtitleText = "Auto-join a friend hosting on the same Wi-Fi or home network (--join lan).";
-            lanTile.TitleFont = tileTitleFont;
-            lanTile.SubtitleFont = tileSubFont;
-            lanTile.AccessibleName = lanTile.TitleText;
-            lanTile.Bounds = new Rectangle(fPad, tileY, fInnerW, tileH);
-            lanTile.Click += delegate
+            _lanTile = new ActionTileButton(_dpiScale);
+            _lanTile.TitleText = "Join on this network (LAN)";
+            _lanTile.SubtitleText = "Auto-join a friend hosting on the same Wi-Fi or home network (--join lan).";
+            _lanTile.TitleFont = tileTitleFont;
+            _lanTile.SubtitleFont = tileSubFont;
+            _lanTile.AccessibleName = _lanTile.TitleText;
+            _lanTile.Bounds = new Rectangle(fPad, tileY, fInnerW, tileH);
+            _lanTile.Click += delegate
             {
                 TryLaunchFromUi(Program.BuildLaunchPlan(Program.PlayMode.Lan, null));
             };
             tileY += tileH + tileGap;
 
-            var lobbyTile = new ActionTileButton(_dpiScale);
-            lobbyTile.TitleText = "Online lobby (everyone)";
-            lobbyTile.SubtitleText = "In game press F1 then Tab -> NETPLAY -> Play online (first time: sign in by QR / web address).";
-            lobbyTile.TitleFont = tileTitleFont;
-            lobbyTile.SubtitleFont = tileSubFont;
-            lobbyTile.AccessibleName = lobbyTile.TitleText;
-            lobbyTile.Bounds = new Rectangle(fPad, tileY, fInnerW, tileH);
-            lobbyTile.Click += delegate
+            _lobbyTile = new ActionTileButton(_dpiScale);
+            _lobbyTile.TitleText = "Online lobby (everyone)";
+            _lobbyTile.SubtitleText = "In game press F1 then Tab -> NETPLAY -> Play online (first time: sign in by QR / web address).";
+            _lobbyTile.TitleFont = tileTitleFont;
+            _lobbyTile.SubtitleFont = tileSubFont;
+            _lobbyTile.AccessibleName = _lobbyTile.TitleText;
+            _lobbyTile.Bounds = new Rectangle(fPad, tileY, fInnerW, tileH);
+            _lobbyTile.Click += delegate
             {
                 TryLaunchFromUi(Program.BuildLaunchPlan(Program.PlayMode.Lobby, null));
             };
 
+            // Section 2b: Dedicated Host Room panel (shown over tiles area while setting up / hosting)
+            int roomPanelH = tileH * 3 + tileGap * 2;
+            _roomPanel = new PanelCard();
+            _roomPanel.FillColor = Theme.InsetBg;
+            _roomPanel.BorderColor = Theme.Gold;
+            _roomPanel.CornerRadius = S(12);
+            _roomPanel.BorderWidth = 1.4f;
+            _roomPanel.Bounds = new Rectangle(fPad, tilesStartY, fInnerW, roomPanelH);
+            _roomPanel.Visible = false;
+
+            int rpPad = S(20);
+            int rpInnerW = fInnerW - rpPad * 2;
+
+            _roomEyebrowLabel = new Label();
+            _roomEyebrowLabel.UseMnemonic = false;
+            _roomEyebrowLabel.Text = "YOUR ROOM CODE";
+            _roomEyebrowLabel.Font = MakeFont("Segoe UI", 8.75f, FontStyle.Bold);
+            _roomEyebrowLabel.ForeColor = Theme.Gold;
+            _roomEyebrowLabel.BackColor = Theme.InsetBg;
+            _roomEyebrowLabel.Bounds = new Rectangle(rpPad, S(18), rpInnerW - S(86), S(20));
+
+            _roomCloseBtn = new RoundButton();
+            _roomCloseBtn.Text = "Hide";
+            _roomCloseBtn.IsPrimary = false;
+            _roomCloseBtn.CornerRadius = S(7);
+            _roomCloseBtn.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Bold);
+            _roomCloseBtn.Bounds = new Rectangle(fInnerW - rpPad - S(72), S(14), S(72), S(28));
+            _roomCloseBtn.Click += delegate
+            {
+                HideRoomPanel();
+            };
+
+            // Loading sub-panel ("Setting up room...")
+            _roomLoadingBox = new Panel();
+            _roomLoadingBox.BackColor = Theme.InsetBg;
+            _roomLoadingBox.Bounds = new Rectangle(rpPad, S(48), rpInnerW, roomPanelH - S(60));
+            _roomLoadingBox.Visible = false;
+
+            _roomLoadingTitle = new Label();
+            _roomLoadingTitle.UseMnemonic = false;
+            _roomLoadingTitle.Text = "Setting up room...";
+            _roomLoadingTitle.Font = MakeFont("Segoe UI", 15.0f, FontStyle.Bold);
+            _roomLoadingTitle.ForeColor = Theme.TextPrimary;
+            _roomLoadingTitle.BackColor = Theme.InsetBg;
+            _roomLoadingTitle.Bounds = new Rectangle(0, S(14), rpInnerW, S(32));
+
+            _roomLoadingDetail = new Label();
+            _roomLoadingDetail.UseMnemonic = false;
+            _roomLoadingDetail.Text = "Starting game and registering your 3-digit room code...";
+            _roomLoadingDetail.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Regular);
+            _roomLoadingDetail.ForeColor = Theme.TextMuted;
+            _roomLoadingDetail.BackColor = Theme.InsetBg;
+            _roomLoadingDetail.Bounds = new Rectangle(0, S(50), rpInnerW, S(24));
+
+            _roomLoadingBar = new GoldProgressBar();
+            _roomLoadingBar.Bounds = new Rectangle(0, S(86), rpInnerW, S(14));
+            _roomLoadingBar.Marquee = false;
+
+            var loadingHint = new Label();
+            loadingHint.UseMnemonic = false;
+            loadingHint.Text = "Connecting through the community relay — no port forwarding needed.";
+            loadingHint.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Regular);
+            loadingHint.ForeColor = Theme.TextDim;
+            loadingHint.BackColor = Theme.InsetBg;
+            loadingHint.Bounds = new Rectangle(0, S(114), rpInnerW, S(22));
+
+            _roomLoadingBox.Controls.Add(_roomLoadingTitle);
+            _roomLoadingBox.Controls.Add(_roomLoadingDetail);
+            _roomLoadingBox.Controls.Add(_roomLoadingBar);
+            _roomLoadingBox.Controls.Add(loadingHint);
+
+            // Active room sub-panel (big gold 3-digit PIN + Copy button + share instructions)
+            _roomActiveBox = new Panel();
+            _roomActiveBox.BackColor = Theme.InsetBg;
+            _roomActiveBox.Bounds = new Rectangle(rpPad, S(48), rpInnerW, roomPanelH - S(58));
+            _roomActiveBox.Visible = false;
+
+            var pinPill = new PanelCard();
+            pinPill.FillColor = Theme.InputBg;
+            pinPill.BorderColor = Theme.Gold;
+            pinPill.CornerRadius = S(10);
+            pinPill.BorderWidth = 1.2f;
+            pinPill.Bounds = new Rectangle(0, S(4), S(236), S(84));
+
+            _roomPinLabel = new Label();
+            _roomPinLabel.UseMnemonic = false;
+            _roomPinLabel.Text = "---";
+            _roomPinLabel.Font = MakeFont("Consolas", 38.0f, FontStyle.Bold);
+            _roomPinLabel.ForeColor = Theme.Gold;
+            _roomPinLabel.BackColor = Theme.InputBg;
+            _roomPinLabel.TextAlign = ContentAlignment.MiddleCenter;
+            _roomPinLabel.Bounds = new Rectangle(S(6), S(4), S(224), S(76));
+            pinPill.Controls.Add(_roomPinLabel);
+
+            _roomCopyBtn = new RoundButton();
+            _roomCopyBtn.Text = "Copy code";
+            _roomCopyBtn.IsPrimary = true;
+            _roomCopyBtn.CornerRadius = S(10);
+            _roomCopyBtn.Font = MakeFont("Segoe UI", 11.5f, FontStyle.Bold);
+            _roomCopyBtn.Bounds = new Rectangle(pinPill.Right + S(16), S(20), S(156), S(52));
+            _roomCopyBtn.Click += delegate
+            {
+                OnCopyRoomPinClicked();
+            };
+
+            _roomShareLabel = new Label();
+            _roomShareLabel.UseMnemonic = false;
+            _roomShareLabel.Text = Program.RoomShareInstruction;
+            _roomShareLabel.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Regular);
+            _roomShareLabel.ForeColor = Theme.TextPrimary;
+            _roomShareLabel.BackColor = Theme.InsetBg;
+            _roomShareLabel.Bounds = new Rectangle(0, S(100), rpInnerW, S(44));
+
+            _roomStatusNote = new Label();
+            _roomStatusNote.UseMnemonic = false;
+            _roomStatusNote.Text = "Room stays up while the game is open (refreshes automatically).";
+            _roomStatusNote.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Regular);
+            _roomStatusNote.ForeColor = Theme.TextMuted;
+            _roomStatusNote.BackColor = Theme.InsetBg;
+            _roomStatusNote.Bounds = new Rectangle(0, S(150), rpInnerW, S(34));
+
+            _roomActiveBox.Controls.Add(pinPill);
+            _roomActiveBox.Controls.Add(_roomCopyBtn);
+            _roomActiveBox.Controls.Add(_roomShareLabel);
+            _roomActiveBox.Controls.Add(_roomStatusNote);
+
+            _roomPanel.Controls.Add(_roomEyebrowLabel);
+            _roomPanel.Controls.Add(_roomCloseBtn);
+            _roomPanel.Controls.Add(_roomLoadingBox);
+            _roomPanel.Controls.Add(_roomActiveBox);
+
             friendCard.Controls.Add(friendEyebrow);
             friendCard.Controls.Add(friendTitle);
             friendCard.Controls.Add(joinPanel);
-            friendCard.Controls.Add(hostTile);
-            friendCard.Controls.Add(lanTile);
-            friendCard.Controls.Add(lobbyTile);
+            friendCard.Controls.Add(_hostTile);
+            friendCard.Controls.Add(_lanTile);
+            friendCard.Controls.Add(_lobbyTile);
+            friendCard.Controls.Add(_roomPanel);
 
             // BOTTOM SETTINGS BAR: Controller input backend toggle (SDL3 vs XInput)
             int barTop = padTop + cardH + S(14);
@@ -3501,6 +4252,18 @@ namespace MvC2Setup
                 _bannerDismissBtn.CustomBorder = Theme.ErrorBorder;
                 _bannerDismissBtn.CustomForeColor = Theme.ErrorText;
             }
+            else if (kind == BannerKind.Warn)
+            {
+                _bannerCard.FillColor = Theme.WarnBg;
+                _bannerCard.BorderColor = Theme.WarnBorder;
+                _bannerText.BackColor = Theme.WarnBg;
+                _bannerText.ForeColor = Theme.WarnText;
+                _bannerDismissBtn.CustomFill = Theme.WarnBg;
+                _bannerDismissBtn.CustomHover = Color.FromArgb(68, 55, 32);
+                _bannerDismissBtn.CustomPressed = Theme.WarnBg;
+                _bannerDismissBtn.CustomBorder = Theme.WarnBorder;
+                _bannerDismissBtn.CustomForeColor = Theme.WarnText;
+            }
             else if (kind == BannerKind.Success)
             {
                 _bannerCard.FillColor = Theme.SuccessBg;
@@ -3723,6 +4486,21 @@ namespace MvC2Setup
                             TryApplyAppIcon();
                             if (launchPendingCliOnComplete && _pendingCliPlan != null)
                             {
+                                if (_pendingCliPlan.Mode == Program.PlayMode.Host)
+                                {
+                                    ShowHomePage();
+                                    StartHostRoomFlow();
+                                    return;
+                                }
+
+                                if (_pendingCliPlan.Mode == Program.PlayMode.JoinCode && !string.IsNullOrEmpty(_pendingCliPlan.RoomPin))
+                                {
+                                    ShowHomePage();
+                                    _joinInput.InputText = _pendingCliPlan.RoomPin;
+                                    StartJoinPinFlow(_pendingCliPlan.RoomPin);
+                                    return;
+                                }
+
                                 string exe = Path.Combine(Program.InstallDir, "mvc2.exe");
                                 try
                                 {
@@ -3827,6 +4605,12 @@ namespace MvC2Setup
                 return;
             }
 
+            if (!string.IsNullOrEmpty(_activeRoomPin) &&
+                string.Equals(detected, _activeRoomPin, StringComparison.Ordinal))
+            {
+                return;
+            }
+
             if (string.IsNullOrWhiteSpace(_joinInput.InputText) &&
                 (forceCheck || !string.Equals(detected, _lastAutoClipboard, StringComparison.Ordinal)))
             {
@@ -3847,7 +4631,11 @@ namespace MvC2Setup
                     return;
                 }
 
-                string pasted = Program.NormalizeJoinTarget(Clipboard.GetText());
+                string raw = Clipboard.GetText();
+                string pin;
+                string pasted = Program.TryExtractThreeDigitPin(raw, out pin)
+                    ? pin
+                    : Program.NormalizeJoinTarget(raw);
                 if (string.IsNullOrEmpty(pasted))
                 {
                     ShowBanner(BannerKind.Info, "Clipboard text was empty.");
@@ -3868,10 +4656,22 @@ namespace MvC2Setup
 
         private void OnJoinCodeClicked()
         {
+            if (_isJoinLookupInProgress)
+            {
+                return;
+            }
+
             try
             {
                 Program.LaunchPlan plan = Program.BuildLaunchPlan(Program.PlayMode.JoinCode, _joinInput.InputText);
-                TryLaunchFromUi(plan);
+                if (!string.IsNullOrEmpty(plan.RoomPin))
+                {
+                    StartJoinPinFlow(plan.RoomPin);
+                }
+                else
+                {
+                    TryLaunchFromUi(plan);
+                }
             }
             catch (ArgumentException ex)
             {
@@ -3880,10 +4680,459 @@ namespace MvC2Setup
             }
         }
 
+        private void StartJoinPinFlow(string pin)
+        {
+            string mvc2Exe = Path.Combine(Program.InstallDir, "mvc2.exe");
+            if (!File.Exists(mvc2Exe))
+            {
+                RefreshHomeState();
+                ShowBanner(BannerKind.Error, "mvc2.exe was not found in " + Program.InstallDir + ". Click Install to set it up.");
+                return;
+            }
+
+            _isJoinLookupInProgress = true;
+            _joinButton.Enabled = false;
+            _joinButton.Text = "...";
+            _joinHintLabel.Text = "Looking up room " + pin + "...";
+            _joinHintLabel.ForeColor = Theme.Gold;
+            ClearBanner();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Program.RoomLookupResult lookup = Program.ResolveRoomPin(pin);
+
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (IsDisposed) return;
+
+                        _isJoinLookupInProgress = false;
+                        _joinButton.Enabled = true;
+                        _joinButton.Text = "Join";
+                        _joinHintLabel.Text = DefaultJoinHintText;
+                        _joinHintLabel.ForeColor = Theme.TextDim;
+
+                        if (lookup.Status == Program.RoomLookupStatus.Ok)
+                        {
+                            try
+                            {
+                                Program.LaunchGame(mvc2Exe, Program.InstallDir, "--join " + lookup.Code);
+                                ShowBanner(BannerKind.Success, "Joining room " + pin + " — launching Marvel vs. Capcom 2...");
+                            }
+                            catch (Exception launchEx)
+                            {
+                                ShowBanner(BannerKind.Error, "Could not launch Marvel vs. Capcom 2: " + launchEx.Message);
+                            }
+                        }
+                        else if (lookup.Status == Program.RoomLookupStatus.NotFound)
+                        {
+                            ShowBanner(BannerKind.Error, Program.RoomNotFoundMessage);
+                            _joinInput.FocusInput();
+                        }
+                        else
+                        {
+                            ShowBanner(BannerKind.Warn, Program.RoomServerUnreachableMessage);
+                        }
+                    });
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        private bool IsActiveHostRunning()
+        {
+            try
+            {
+                return _activeHostProcess != null && !_activeHostProcess.HasExited;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void OnHostTileClicked()
+        {
+            if (!string.IsNullOrEmpty(_activeRoomPin) && IsActiveHostRunning())
+            {
+                ShowRoomActivePanel(_activeRoomPin);
+                return;
+            }
+
+            StartHostRoomFlow();
+        }
+
+        private void ShowRoomLoadingPanel()
+        {
+            _hostTile.Visible = false;
+            _lanTile.Visible = false;
+            _lobbyTile.Visible = false;
+
+            _roomPanel.BorderColor = Theme.Gold;
+            _roomEyebrowLabel.Text = "HOSTING A ROOM";
+            _roomEyebrowLabel.ForeColor = Theme.Gold;
+            _roomCloseBtn.Text = "Hide";
+            _roomActiveBox.Visible = false;
+            _roomLoadingBox.Visible = true;
+            _roomLoadingTitle.Text = "Setting up room...";
+            _roomLoadingDetail.Text = "Starting game and registering your 3-digit room code...";
+            _roomLoadingBar.Marquee = true;
+            _roomPanel.Visible = true;
+            _roomPanel.Invalidate();
+        }
+
+        private void ShowRoomActivePanel(string pin)
+        {
+            _hostTile.Visible = false;
+            _lanTile.Visible = false;
+            _lobbyTile.Visible = false;
+
+            _roomPanel.BorderColor = Theme.Gold;
+            _roomEyebrowLabel.Text = "YOUR ROOM CODE";
+            _roomEyebrowLabel.ForeColor = Theme.Gold;
+            _roomCloseBtn.Text = "Hide";
+            _roomLoadingBar.Marquee = false;
+            _roomLoadingBox.Visible = false;
+            _roomPinLabel.Text = pin;
+            _roomCopyBtn.Text = "Copy code";
+            _roomShareLabel.Text = Program.RoomShareInstruction;
+            _roomStatusNote.Text = "Room stays up while the game is open (auto-refreshes every 5 min).";
+            _roomActiveBox.Visible = true;
+            _roomPanel.Visible = true;
+            _roomPanel.Invalidate();
+        }
+
+        private void ShowRoomPreview(string samplePin)
+        {
+            _activeRoomPin = samplePin;
+            ShowRoomActivePanel(samplePin);
+        }
+
+        private void HideRoomPanel()
+        {
+            if (_hostFlowCts != null)
+            {
+                try { _hostFlowCts.Cancel(); } catch { }
+            }
+
+            _roomLoadingBar.Marquee = false;
+            _roomPanel.Visible = false;
+            _hostTile.Visible = true;
+            _lanTile.Visible = true;
+            _lobbyTile.Visible = true;
+
+            if (!string.IsNullOrEmpty(_activeRoomPin) && IsActiveHostRunning())
+            {
+                _hostTile.SubtitleText = "Room " + _activeRoomPin + " is live — click to view your 3-digit code.";
+            }
+            else
+            {
+                _hostTile.SubtitleText = DefaultHostTileSubtitle;
+            }
+            _hostTile.Invalidate();
+        }
+
+        private void OnCopyRoomPinClicked()
+        {
+            if (string.IsNullOrEmpty(_activeRoomPin))
+            {
+                return;
+            }
+
+            try
+            {
+                Clipboard.SetText(_activeRoomPin);
+                _lastAutoClipboard = _activeRoomPin;
+                _roomCopyBtn.Text = "✓ Copied!";
+
+                if (_copyResetTimer == null)
+                {
+                    _copyResetTimer = new System.Windows.Forms.Timer();
+                    _copyResetTimer.Interval = 2000;
+                    _copyResetTimer.Tick += delegate
+                    {
+                        _copyResetTimer.Stop();
+                        if (!IsDisposed && _roomCopyBtn != null)
+                        {
+                            _roomCopyBtn.Text = "Copy code";
+                        }
+                    };
+                }
+                _copyResetTimer.Stop();
+                _copyResetTimer.Start();
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(BannerKind.Error, "Could not copy room code: " + ex.Message);
+            }
+        }
+
+        private void EnsureRoomWatchTimerRunning()
+        {
+            if (_roomWatchTimer == null)
+            {
+                _roomWatchTimer = new System.Windows.Forms.Timer();
+                _roomWatchTimer.Interval = 2000;
+                _roomWatchTimer.Tick += delegate
+                {
+                    OnRoomWatchTick();
+                };
+            }
+            _roomWatchTimer.Start();
+        }
+
+        private void OnRoomWatchTick()
+        {
+            if (string.IsNullOrEmpty(_activeRoomPin) || string.IsNullOrEmpty(_activeRelayCode))
+            {
+                if (_roomWatchTimer != null)
+                {
+                    _roomWatchTimer.Stop();
+                }
+                return;
+            }
+
+            if (!IsActiveHostRunning())
+            {
+                if (_roomWatchTimer != null)
+                {
+                    _roomWatchTimer.Stop();
+                }
+                _activeRoomPin = null;
+                _activeRelayCode = null;
+                _hostTile.SubtitleText = DefaultHostTileSubtitle;
+                _hostTile.Invalidate();
+
+                if (_roomPanel.Visible && _roomActiveBox.Visible)
+                {
+                    _roomEyebrowLabel.Text = "ROOM ENDED";
+                    _roomEyebrowLabel.ForeColor = Theme.TextMuted;
+                    _roomPanel.BorderColor = Theme.Border;
+                    _roomStatusNote.Text = "Game closed — click Hide and Host again to open a new room.";
+                    _roomPanel.Invalidate();
+                }
+                return;
+            }
+
+            if (!_roomRefreshInFlight &&
+                (DateTime.UtcNow - _lastRoomRefreshUtc).TotalMilliseconds >= Program.RoomRefreshIntervalMs)
+            {
+                _roomRefreshInFlight = true;
+                string codeToRefresh = _activeRelayCode;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    Program.RoomRegisterResult refreshed = Program.RegisterRoomCode(codeToRefresh);
+                    try
+                    {
+                        BeginInvoke((Action)delegate
+                        {
+                            if (IsDisposed) return;
+                            _roomRefreshInFlight = false;
+                            _lastRoomRefreshUtc = DateTime.UtcNow;
+                            if (refreshed.Success && !string.IsNullOrEmpty(refreshed.Pin))
+                            {
+                                _activeRoomPin = refreshed.Pin;
+                                if (_roomPanel.Visible && _roomActiveBox.Visible)
+                                {
+                                    _roomPinLabel.Text = refreshed.Pin;
+                                }
+                            }
+                        });
+                    }
+                    catch
+                    {
+                        _roomRefreshInFlight = false;
+                    }
+                });
+            }
+        }
+
+        private void StartHostRoomFlow()
+        {
+            string mvc2Exe = Path.Combine(Program.InstallDir, "mvc2.exe");
+            if (!File.Exists(mvc2Exe))
+            {
+                RefreshHomeState();
+                ShowBanner(BannerKind.Error, "mvc2.exe was not found in " + Program.InstallDir + ". Click Install to set it up.");
+                return;
+            }
+
+            ClearBanner();
+
+            if (_hostFlowCts != null)
+            {
+                try { _hostFlowCts.Cancel(); } catch { }
+                try { _hostFlowCts.Dispose(); } catch { }
+                _hostFlowCts = null;
+            }
+
+            if (_activeHostProcess != null)
+            {
+                try { _activeHostProcess.Dispose(); } catch { }
+                _activeHostProcess = null;
+            }
+            _activeRoomPin = null;
+            _activeRelayCode = null;
+            _hostTile.SubtitleText = DefaultHostTileSubtitle;
+
+            Program.LogSnapshot preLog = Program.CaptureLogSnapshot(Program.InstallDir);
+            Process hostProc;
+            try
+            {
+                hostProc = Program.LaunchGame(
+                    mvc2Exe,
+                    Program.InstallDir,
+                    "--host 7000",
+                    Program.GetHostRelayEnvOverrides());
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(BannerKind.Error, "Could not launch Marvel vs. Capcom 2: " + ex.Message);
+                return;
+            }
+
+            _activeHostProcess = hostProc;
+            ShowRoomLoadingPanel();
+
+            _hostFlowCts = new CancellationTokenSource();
+            CancellationToken token = _hostFlowCts.Token;
+
+            Thread worker = new Thread((ThreadStart)delegate
+            {
+                string relayCode = null;
+                bool processExitedEarly = false;
+                var sw = Stopwatch.StartNew();
+
+                while (!token.IsCancellationRequested && sw.ElapsedMilliseconds < Program.RoomPollTimeoutMs)
+                {
+                    relayCode = Program.TryReadRelayCodeFromLog(preLog);
+                    if (!string.IsNullOrEmpty(relayCode))
+                    {
+                        break;
+                    }
+
+                    try
+                    {
+                        if (hostProc != null && hostProc.HasExited)
+                        {
+                            // One final log read in case it wrote right before exiting
+                            relayCode = Program.TryReadRelayCodeFromLog(preLog);
+                            processExitedEarly = string.IsNullOrEmpty(relayCode);
+                            break;
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    try
+                    {
+                        if (token.WaitHandle.WaitOne(Program.RoomPollIntervalMs))
+                        {
+                            break;
+                        }
+                    }
+                    catch
+                    {
+                        break;
+                    }
+                }
+
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (processExitedEarly)
+                {
+                    try
+                    {
+                        BeginInvoke((Action)delegate
+                        {
+                            if (IsDisposed) return;
+                            HideRoomPanel();
+                            ShowBanner(BannerKind.Info, "Game closed before a room code was ready.");
+                        });
+                    }
+                    catch
+                    {
+                    }
+                    return;
+                }
+
+                if (string.IsNullOrEmpty(relayCode))
+                {
+                    try
+                    {
+                        BeginInvoke((Action)delegate
+                        {
+                            if (IsDisposed) return;
+                            HideRoomPanel();
+                            ShowBanner(BannerKind.Warn, Program.RoomServerUnreachableMessage);
+                        });
+                    }
+                    catch
+                    {
+                    }
+                    return;
+                }
+
+                Program.RoomRegisterResult reg = Program.RegisterRoomCode(relayCode);
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (IsDisposed) return;
+
+                        if (reg.Success && !string.IsNullOrEmpty(reg.Pin))
+                        {
+                            _activeRelayCode = relayCode;
+                            _activeRoomPin = reg.Pin;
+                            _lastRoomRefreshUtc = DateTime.UtcNow;
+                            _roomRefreshInFlight = false;
+                            _hostTile.SubtitleText = "Room " + reg.Pin + " is live — click to view your 3-digit code.";
+                            ShowRoomActivePanel(reg.Pin);
+                            EnsureRoomWatchTimerRunning();
+                        }
+                        else
+                        {
+                            HideRoomPanel();
+                            ShowBanner(BannerKind.Warn, Program.RoomServerUnreachableMessage);
+                        }
+                    });
+                }
+                catch
+                {
+                }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
         private void TryLaunchFromUi(Program.LaunchPlan plan)
         {
             if (plan == null)
             {
+                return;
+            }
+
+            if (plan.Mode == Program.PlayMode.Host)
+            {
+                StartHostRoomFlow();
+                return;
+            }
+
+            if (plan.Mode == Program.PlayMode.JoinCode && !string.IsNullOrEmpty(plan.RoomPin))
+            {
+                StartJoinPinFlow(plan.RoomPin);
                 return;
             }
 
