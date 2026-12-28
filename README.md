@@ -7,13 +7,15 @@ One-click Windows installer and launcher for the **Marvel vs. Capcom 2** NAOMI a
 ## Download
 
 - Latest installer: https://github.com/cputroll/mvc2-store/releases/latest/download/mvc2-installer.exe
+- Release manifest: https://github.com/cputroll/mvc2-store/releases/latest/download/manifest.json
 
-## What's new in v1.1.1
+## What's new in v1.2.0
 
-- **3-digit room codes (`000`–`999`) for Host & Join:** click **Host a game** to create a room and get a big gold 3-digit PIN (with a one-click **Copy code** button). Your friend types those 3 digits into **Join with a code** on their launcher to connect automatically.
-- **Community relay built in (no port forwarding):** hosting routes through the community `mvc2-relay` (`161.153.32.156:7100`) and registers the session with the room registry (`http://161.153.32.156:8090`), refreshing automatically while the game stays open.
-- **Backward-compatible Join:** **Join with a code** also still accepts full 18-character game codes, `IP:PORT`, and `mvc2://join/...` links.
-- **Everything from v1.1.0:** dark single-window DPI-aware UI, Home & Install progress pages, **Controller input** toggle (**SDL3 (All pads)** vs **XInput (Xbox)**), prepacked `mvsc2.zip` arcade ROM, and game build `v1.1.4`.
+- **Automatic self-update:** ~1.5 s after the launcher opens, it checks `releases/latest/download/manifest.json` in the background (non-blocking, 8 s timeout, silent when offline). When a newer version is available, a slim banner appears at the top with a gold **Update now** button and **Later** dismiss.
+- **Verified in-place update:** clicking **Update now** downloads the new installer with live progress, verifies its SHA-256 against the manifest, launches the new exe with `/applyupdate`, replaces the running exe (and best-effort updates known sibling copies at `C:\Games\MvC2\MvC2-Setup.exe` and the Desktop), and restarts automatically.
+- **Version footer & manual check:** the bottom bar shows `Launcher v1.2.0` alongside a **Check for updates** link.
+- **Note for existing installs:** v1.1.1 and older have no built-in updater, so existing copies need one manual run of v1.2.0; all future releases update automatically.
+- **Everything from v1.1.1:** 3-digit room codes (`000`–`999`) via the community relay (`161.153.32.156:7100` / `http://161.153.32.156:8090`), backward-compatible Join (full codes / `IP:PORT` / `mvc2://join/...`), dark single-window DPI-aware UI, **Controller input** toggle (**SDL3 (All pads)** vs **XInput (Xbox)**), prepacked `mvsc2.zip` arcade ROM, and game build `v1.1.4`.
 
 ## How to use
 
@@ -35,6 +37,31 @@ One-click Windows installer and launcher for the **Marvel vs. Capcom 2** NAOMI a
 - **SDL3 (All pads, default):** sets `SDL_JOYSTICK_HIDAPI=1` — supports DualSense, DS4, Switch, and Xbox controllers.
 - **XInput (Xbox):** sets `SDL_JOYSTICK_HIDAPI=0` and `SDL_JOYSTICK_RAWINPUT=0` — uses XInput only for Xbox pads and DS4Windows / ViGEm users.
 - Saved to `launcher.ini` beside the exe when changed (`input_mode = sdl3 | xinput`).
+
+## Auto-update & release manifest
+
+Every release (starting with `v1.2.0`) publishes three assets:
+
+1. `mvc2-installer.exe` — prepacked single-file launcher/installer
+2. `manifest.json` — update metadata fetched from `https://github.com/cputroll/mvc2-store/releases/latest/download/manifest.json`
+3. `SHA256SUMS.txt` — SHA-256 checksums for the release assets
+
+Manifest schema:
+
+```json
+{
+  "version": "1.2.0",
+  "exe": "mvc2-installer.exe",
+  "sha256": "<64-hex-sha256-of-mvc2-installer.exe>",
+  "url": "https://github.com/cputroll/mvc2-store/releases/latest/download/mvc2-installer.exe",
+  "notes": "Short release summary"
+}
+```
+
+### Update CLI flags
+
+- `/checkupdate [/out <file>] [/fakeversion <v>]` — headless manifest check; writes `current=<v>`, `latest=<v>`, `update=yes|no` (exit `0` on success, non-zero if unreachable/invalid).
+- `/applyupdate "<target>" [/norestart]` — waits up to 30 s for `<target>` to unlock, atomically replaces it (plus best-effort updates of known sibling copies), and relaunches `<target>` unless `/norestart` is passed.
 
 ## Building from source
 

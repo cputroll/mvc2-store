@@ -8,6 +8,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -1018,7 +1019,13 @@ namespace MvC2Setup
 
     internal static class Program
     {
+        internal const string LauncherVersion = "1.2.0";
         internal const string GameVersion = "v1.1.4";
+        internal const string UpdateManifestUrl = "https://github.com/cputroll/mvc2-store/releases/latest/download/manifest.json";
+        internal const int UpdateCheckTimeoutMs = 8000;
+        internal const int UpdateDownloadTimeoutMs = 30000;
+        internal const int ApplyUpdateTimeoutMs = 30000;
+        internal const int ApplyUpdateRetryMs = 250;
         internal const string SetupDir = @"C:\Games\MvC2";
         internal const string SetupExeName = "MvC2-Setup.exe";
         internal const string InstallDir = @"C:\Games\MvC2\Arcade-Native";
@@ -1123,6 +1130,30 @@ namespace MvC2Setup
             public string ModeSpec;
             public string PageOverride;
             public bool PrintEnv;
+            public string ApplyUpdateTarget;
+            public bool NoRestart;
+            public bool CheckUpdate;
+            public string OutPath;
+            public string FakeVersion;
+        }
+
+        internal sealed class UpdateManifest
+        {
+            public string Version;
+            public string ExeName;
+            public string Sha256;
+            public string Url;
+            public string Notes;
+        }
+
+        internal sealed class UpdateCheckResult
+        {
+            public bool Success;
+            public string CurrentVersion;
+            public string LatestVersion;
+            public bool UpdateAvailable;
+            public UpdateManifest Manifest;
+            public string ErrorMessage;
         }
 
         internal sealed class LaunchPlan
@@ -1213,6 +1244,18 @@ namespace MvC2Setup
             }
             catch
             {
+            }
+
+            // Headless self-update apply path (invoked by updater after download + SHA-256 verify)
+            if (!string.IsNullOrEmpty(options.ApplyUpdateTarget))
+            {
+                return RunApplyUpdate(options.ApplyUpdateTarget, options.NoRestart);
+            }
+
+            // Headless update manifest check (for CLI / automated tests)
+            if (options.CheckUpdate)
+            {
+                return RunHeadlessCheckUpdate(options);
             }
 
             string mvc2Exe = Path.Combine(InstallDir, "mvc2.exe");
@@ -1395,7 +1438,18 @@ namespace MvC2Setup
                 if (string.IsNullOrEmpty(arg)) continue;
                 if (arg.Equals("/nolaunch", StringComparison.OrdinalIgnoreCase) ||
                     arg.Equals("--nolaunch", StringComparison.OrdinalIgnoreCase) ||
-                    arg.Equals("-nolaunch", StringComparison.OrdinalIgnoreCase))
+                    arg.Equals("-nolaunch", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("/checkupdate", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("--checkupdate", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("-checkupdate", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("/applyupdate", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("--applyupdate", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("-applyupdate", StringComparison.OrdinalIgnoreCase) ||
+                    arg.StartsWith("/applyupdate=", StringComparison.OrdinalIgnoreCase) ||
+                    arg.StartsWith("--applyupdate=", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("/printenv", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("--printenv", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("-printenv", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -1502,9 +1556,690 @@ namespace MvC2Setup
                 {
                     opts.PrintEnv = true;
                 }
+                else if (arg.Equals("/applyupdate", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("--applyupdate", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("-applyupdate", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= args.Length)
+                    {
+                        throw new ArgumentException("Missing target path after /applyupdate.");
+                    }
+                    opts.ApplyUpdateTarget = args[++i];
+                }
+                else if (arg.StartsWith("/applyupdate=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.ApplyUpdateTarget = arg.Substring(13);
+                }
+                else if (arg.StartsWith("--applyupdate=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.ApplyUpdateTarget = arg.Substring(14);
+                }
+                else if (arg.Equals("/norestart", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("--norestart", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("-norestart", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.NoRestart = true;
+                }
+                else if (arg.Equals("/checkupdate", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("--checkupdate", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("-checkupdate", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.CheckUpdate = true;
+                }
+                else if (arg.Equals("/out", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("--out", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("-out", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= args.Length)
+                    {
+                        throw new ArgumentException("Missing file path after /out.");
+                    }
+                    opts.OutPath = args[++i];
+                }
+                else if (arg.StartsWith("/out=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.OutPath = arg.Substring(5);
+                }
+                else if (arg.StartsWith("--out=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.OutPath = arg.Substring(6);
+                }
+                else if (arg.Equals("/fakeversion", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("--fakeversion", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("-fakeversion", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= args.Length)
+                    {
+                        throw new ArgumentException("Missing version after /fakeversion.");
+                    }
+                    opts.FakeVersion = args[++i];
+                }
+                else if (arg.StartsWith("/fakeversion=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.FakeVersion = arg.Substring(13);
+                }
+                else if (arg.StartsWith("--fakeversion=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.FakeVersion = arg.Substring(14);
+                }
             }
 
             return opts;
+        }
+
+        private static readonly Regex Sha256HexRegex = new Regex(
+            @"^[0-9a-fA-F]{64}$",
+            RegexOptions.Compiled);
+
+        internal static string GetEffectiveLauncherVersion(CliOptions options)
+        {
+            if (options != null && !string.IsNullOrWhiteSpace(options.FakeVersion))
+            {
+                return options.FakeVersion.Trim().TrimStart('v', 'V');
+            }
+            return LauncherVersion;
+        }
+
+        internal static string GetUpdateManifestUrl()
+        {
+            string env = Environment.GetEnvironmentVariable("MVC2_UPDATE_MANIFEST_URL");
+            if (!string.IsNullOrWhiteSpace(env))
+            {
+                return env.Trim();
+            }
+            return UpdateManifestUrl;
+        }
+
+        internal static bool TryParseVersionParts(string version, out int[] parts)
+        {
+            parts = null;
+            if (string.IsNullOrWhiteSpace(version))
+            {
+                return false;
+            }
+
+            string clean = version.Trim().TrimStart('v', 'V');
+            if (clean.Length == 0)
+            {
+                return false;
+            }
+
+            string[] tokens = clean.Split('.');
+            int[] parsed = new int[tokens.Length];
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                int val;
+                if (!int.TryParse(tokens[i], out val) || val < 0)
+                {
+                    return false;
+                }
+                parsed[i] = val;
+            }
+
+            parts = parsed;
+            return true;
+        }
+
+        internal static int CompareVersions(string left, string right)
+        {
+            int[] a;
+            int[] b;
+            if (!TryParseVersionParts(left, out a) || !TryParseVersionParts(right, out b))
+            {
+                return string.Compare(left ?? string.Empty, right ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+
+            int maxLen = Math.Max(a.Length, b.Length);
+            for (int i = 0; i < maxLen; i++)
+            {
+                int av = i < a.Length ? a[i] : 0;
+                int bv = i < b.Length ? b[i] : 0;
+                if (av != bv)
+                {
+                    return av < bv ? -1 : 1;
+                }
+            }
+            return 0;
+        }
+
+        internal static string ExtractJsonStringField(string json, string fieldName)
+        {
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(fieldName))
+            {
+                return null;
+            }
+
+            string pattern = "\"" + Regex.Escape(fieldName) + "\"\\s*:\\s*\"";
+            Match m = Regex.Match(json, pattern, RegexOptions.IgnoreCase);
+            if (!m.Success)
+            {
+                return null;
+            }
+
+            int idx = m.Index + m.Length;
+            var sb = new StringBuilder();
+            while (idx < json.Length)
+            {
+                char c = json[idx++];
+                if (c == '"')
+                {
+                    return sb.ToString();
+                }
+                if (c == '\\')
+                {
+                    if (idx >= json.Length)
+                    {
+                        return null;
+                    }
+                    char esc = json[idx++];
+                    switch (esc)
+                    {
+                        case '"': sb.Append('"'); break;
+                        case '\\': sb.Append('\\'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (idx + 4 <= json.Length)
+                            {
+                                string hex = json.Substring(idx, 4);
+                                int code;
+                                if (int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out code))
+                                {
+                                    sb.Append((char)code);
+                                    idx += 4;
+                                }
+                            }
+                            break;
+                        default:
+                            sb.Append(esc);
+                            break;
+                    }
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+
+            return null;
+        }
+
+        internal static UpdateCheckResult CheckForUpdate(string currentVersion)
+        {
+            string cur = string.IsNullOrWhiteSpace(currentVersion)
+                ? LauncherVersion
+                : currentVersion.Trim().TrimStart('v', 'V');
+
+            try
+            {
+                string manifestUrl = GetUpdateManifestUrl();
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(manifestUrl);
+                req.Method = "GET";
+                req.Accept = "application/json";
+                req.UserAgent = "MvC2-Launcher/" + LauncherVersion;
+                req.Timeout = UpdateCheckTimeoutMs;
+                req.ReadWriteTimeout = UpdateCheckTimeoutMs;
+                req.Proxy = null;
+                req.AllowAutoRedirect = true;
+                req.MaximumAutomaticRedirections = 10;
+                req.KeepAlive = false;
+                req.Headers[HttpRequestHeader.CacheControl] = "no-cache";
+
+                string body;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream stream = resp.GetResponseStream())
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    body = reader.ReadToEnd();
+                }
+
+                string version = ExtractJsonStringField(body, "version");
+                string exe = ExtractJsonStringField(body, "exe");
+                string sha256 = ExtractJsonStringField(body, "sha256");
+                string url = ExtractJsonStringField(body, "url");
+                string notes = ExtractJsonStringField(body, "notes");
+
+                int[] parsedVer;
+                if (!TryParseVersionParts(version, out parsedVer))
+                {
+                    return new UpdateCheckResult
+                    {
+                        Success = false,
+                        CurrentVersion = cur,
+                        ErrorMessage = "Manifest has invalid version."
+                    };
+                }
+
+                if (string.IsNullOrWhiteSpace(sha256) || !Sha256HexRegex.IsMatch(sha256.Trim()))
+                {
+                    return new UpdateCheckResult
+                    {
+                        Success = false,
+                        CurrentVersion = cur,
+                        ErrorMessage = "Manifest has invalid SHA-256."
+                    };
+                }
+
+                if (string.IsNullOrWhiteSpace(url) || !url.Trim().StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new UpdateCheckResult
+                    {
+                        Success = false,
+                        CurrentVersion = cur,
+                        ErrorMessage = "Manifest has invalid download URL."
+                    };
+                }
+
+                string cleanLatest = version.Trim().TrimStart('v', 'V');
+                var manifest = new UpdateManifest
+                {
+                    Version = cleanLatest,
+                    ExeName = string.IsNullOrWhiteSpace(exe) ? "mvc2-installer.exe" : exe.Trim(),
+                    Sha256 = sha256.Trim().ToLowerInvariant(),
+                    Url = url.Trim(),
+                    Notes = notes != null ? notes.Trim() : string.Empty
+                };
+
+                bool newer = CompareVersions(manifest.Version, cur) > 0;
+                return new UpdateCheckResult
+                {
+                    Success = true,
+                    CurrentVersion = cur,
+                    LatestVersion = manifest.Version,
+                    UpdateAvailable = newer,
+                    Manifest = manifest
+                };
+            }
+            catch (Exception ex)
+            {
+                return new UpdateCheckResult
+                {
+                    Success = false,
+                    CurrentVersion = cur,
+                    ErrorMessage = ex.Message
+                };
+            }
+        }
+
+        internal static string ComputeFileSha256Hex(string filePath)
+        {
+            using (SHA256 sha = SHA256.Create())
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 262144))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                var sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    sb.Append(hash[i].ToString("x2"));
+                }
+                return sb.ToString();
+            }
+        }
+
+        internal static string DownloadAndVerifyUpdate(
+            UpdateManifest manifest,
+            CancellationToken cancelToken,
+            Action<long, long> onProgress)
+        {
+            if (manifest == null || string.IsNullOrWhiteSpace(manifest.Url))
+            {
+                throw new ArgumentException("Missing update manifest.");
+            }
+
+            string updateDir = Path.Combine(Path.GetTempPath(), "mvc2-update");
+            Directory.CreateDirectory(updateDir);
+            string destPath = Path.Combine(updateDir, "mvc2-installer.exe");
+
+            try
+            {
+                if (File.Exists(destPath))
+                {
+                    File.Delete(destPath);
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(manifest.Url);
+                req.Method = "GET";
+                req.UserAgent = "MvC2-Launcher/" + LauncherVersion;
+                req.Timeout = UpdateDownloadTimeoutMs;
+                req.ReadWriteTimeout = UpdateDownloadTimeoutMs;
+                req.Proxy = null;
+                req.AllowAutoRedirect = true;
+                req.MaximumAutomaticRedirections = 10;
+                req.KeepAlive = false;
+
+                using (cancelToken.Register(delegate
+                {
+                    try { req.Abort(); } catch { }
+                }))
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream respStream = resp.GetResponseStream())
+                {
+                    long totalBytes = resp.ContentLength;
+                    long totalRead = 0;
+                    long lastReported = -1;
+                    byte[] buffer = new byte[131072];
+
+                    using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, buffer.Length))
+                    {
+                        int read;
+                        while ((read = respStream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            cancelToken.ThrowIfCancellationRequested();
+                            fs.Write(buffer, 0, read);
+                            totalRead += read;
+
+                            if (onProgress != null && (totalRead == totalBytes || totalRead - lastReported >= 524288))
+                            {
+                                lastReported = totalRead;
+                                onProgress(totalRead, totalBytes);
+                            }
+                        }
+                    }
+
+                    if (onProgress != null)
+                    {
+                        onProgress(totalRead, totalBytes > 0 ? totalBytes : totalRead);
+                    }
+                }
+
+                cancelToken.ThrowIfCancellationRequested();
+
+                string actualHash = ComputeFileSha256Hex(destPath);
+                if (!string.Equals(actualHash, manifest.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException("SHA-256 verification failed.");
+                }
+
+                return destPath;
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(destPath))
+                    {
+                        File.Delete(destPath);
+                    }
+                }
+                catch
+                {
+                }
+                throw;
+            }
+        }
+
+        private static bool TryAtomicCopyOver(string sourcePath, string targetPath)
+        {
+            string targetDir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(targetDir))
+            {
+                Directory.CreateDirectory(targetDir);
+            }
+
+            string stagePath = targetPath + ".updating." + Process.GetCurrentProcess().Id.ToString();
+            try
+            {
+                File.Copy(sourcePath, stagePath, true);
+                if (File.Exists(targetPath))
+                {
+                    File.Replace(stagePath, targetPath, null, true);
+                }
+                else
+                {
+                    File.Move(stagePath, targetPath);
+                }
+                return true;
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(stagePath))
+                    {
+                        File.Delete(stagePath);
+                    }
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    File.Copy(sourcePath, targetPath, true);
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        internal static int RunApplyUpdate(string targetPathArg, bool noRestart)
+        {
+            try
+            {
+                string selfPath = Path.GetFullPath(Application.ExecutablePath);
+                string targetPath = Path.GetFullPath(targetPathArg.Trim().Trim('"'));
+                string targetDir = Path.GetDirectoryName(targetPath);
+                if (!string.IsNullOrEmpty(targetDir))
+                {
+                    Directory.CreateDirectory(targetDir);
+                }
+
+                bool sameAsSelf = string.Equals(selfPath, targetPath, StringComparison.OrdinalIgnoreCase);
+                if (!sameAsSelf)
+                {
+                    string stagePath = targetPath + ".updating." + Process.GetCurrentProcess().Id.ToString();
+                    bool stageReady = false;
+                    bool replaced = false;
+                    var sw = Stopwatch.StartNew();
+
+                    try
+                    {
+                        try
+                        {
+                            File.Copy(selfPath, stagePath, true);
+                            stageReady = true;
+                        }
+                        catch
+                        {
+                            stageReady = false;
+                        }
+
+                        while (true)
+                        {
+                            try
+                            {
+                                if (stageReady && File.Exists(stagePath))
+                                {
+                                    if (File.Exists(targetPath))
+                                    {
+                                        File.Replace(stagePath, targetPath, null, true);
+                                    }
+                                    else
+                                    {
+                                        File.Move(stagePath, targetPath);
+                                    }
+                                    replaced = true;
+                                    break;
+                                }
+                                else
+                                {
+                                    File.Copy(selfPath, targetPath, true);
+                                    replaced = true;
+                                    break;
+                                }
+                            }
+                            catch (IOException)
+                            {
+                            }
+                            catch (UnauthorizedAccessException)
+                            {
+                            }
+
+                            if (sw.ElapsedMilliseconds >= ApplyUpdateTimeoutMs)
+                            {
+                                break;
+                            }
+                            Thread.Sleep(ApplyUpdateRetryMs);
+                        }
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            if (File.Exists(stagePath))
+                            {
+                                File.Delete(stagePath);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
+
+                    if (!replaced)
+                    {
+                        try { Console.Error.WriteLine("Timed out waiting to replace: " + targetPath); } catch { }
+                        return 1;
+                    }
+                }
+
+                // Best-effort update of known sibling copies if present and distinct from target/self
+                var siblings = new List<string>();
+                siblings.Add(Path.Combine(SetupDir, SetupExeName));
+                try
+                {
+                    string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    if (!string.IsNullOrEmpty(desktop))
+                    {
+                        siblings.Add(Path.Combine(desktop, SetupExeName));
+                    }
+                }
+                catch
+                {
+                }
+
+                for (int i = 0; i < siblings.Count; i++)
+                {
+                    try
+                    {
+                        string sibFull = Path.GetFullPath(siblings[i]);
+                        if (!File.Exists(sibFull))
+                        {
+                            continue;
+                        }
+                        if (string.Equals(sibFull, targetPath, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(sibFull, selfPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        TryAtomicCopyOver(selfPath, sibFull);
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (!noRestart)
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = targetPath,
+                        WorkingDirectory = string.IsNullOrEmpty(targetDir) ? Environment.CurrentDirectory : targetDir,
+                        UseShellExecute = false
+                    };
+                    Process.Start(psi);
+                }
+
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                try { Console.Error.WriteLine("ApplyUpdate failed: " + ex.Message); } catch { }
+                return 1;
+            }
+        }
+
+        internal static int RunHeadlessCheckUpdate(CliOptions options)
+        {
+            string current = GetEffectiveLauncherVersion(options);
+            UpdateCheckResult res = CheckForUpdate(current);
+
+            var lines = new List<string>();
+            lines.Add("current=" + res.CurrentVersion);
+            lines.Add("latest=" + (res.LatestVersion ?? string.Empty));
+            lines.Add("update=" + (res.UpdateAvailable ? "yes" : "no"));
+            if (!res.Success && !string.IsNullOrEmpty(res.ErrorMessage))
+            {
+                lines.Add("error=" + res.ErrorMessage);
+            }
+
+            string output = string.Join("\r\n", lines.ToArray()) + "\r\n";
+            try
+            {
+                Console.Write(output);
+            }
+            catch
+            {
+            }
+
+            if (options != null && !string.IsNullOrWhiteSpace(options.OutPath))
+            {
+                try
+                {
+                    string outFull = Path.GetFullPath(options.OutPath);
+                    string outDir = Path.GetDirectoryName(outFull);
+                    if (!string.IsNullOrEmpty(outDir))
+                    {
+                        Directory.CreateDirectory(outDir);
+                    }
+                    File.WriteAllText(outFull, output, new UTF8Encoding(false));
+                }
+                catch (Exception ex)
+                {
+                    try { Console.Error.WriteLine("Failed to write /out file: " + ex.Message); } catch { }
+                    return 2;
+                }
+            }
+
+            return res.Success ? 0 : 1;
+        }
+
+        internal static void TryCleanupTempUpdateDirAsync()
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    string updateDir = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "mvc2-update"));
+                    if (!Directory.Exists(updateDir))
+                    {
+                        return;
+                    }
+                    string selfPath = Path.GetFullPath(Application.ExecutablePath);
+                    string updateDirPrefix = updateDir.TrimEnd('\\') + "\\";
+                    if (selfPath.StartsWith(updateDirPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                    Directory.Delete(updateDir, true);
+                }
+                catch
+                {
+                }
+            });
         }
 
         internal static LaunchPlan BuildLaunchPlanFromSpec(string spec)
@@ -1844,7 +2579,7 @@ namespace MvC2Setup
                 req.Method = "POST";
                 req.ContentType = "application/json";
                 req.Accept = "application/json";
-                req.UserAgent = "MvC2-Launcher/1.1.1";
+                req.UserAgent = "MvC2-Launcher/" + LauncherVersion;
                 req.Timeout = RoomHttpTimeoutMs;
                 req.ReadWriteTimeout = RoomHttpTimeoutMs;
                 req.Proxy = null;
@@ -1905,7 +2640,7 @@ namespace MvC2Setup
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
                 req.Accept = "application/json";
-                req.UserAgent = "MvC2-Launcher/1.1.1";
+                req.UserAgent = "MvC2-Launcher/" + LauncherVersion;
                 req.Timeout = RoomHttpTimeoutMs;
                 req.ReadWriteTimeout = RoomHttpTimeoutMs;
                 req.Proxy = null;
@@ -3023,7 +3758,7 @@ namespace MvC2Setup
     internal sealed class MainForm : Form
     {
         private const int BaseWidth = 1040;
-        private const int BaseHeight = 720;
+        private const int BaseHeight = 752;
 
         private enum BannerKind
         {
@@ -3045,10 +3780,30 @@ namespace MvC2Setup
         private readonly float _fontScale;
         private readonly List<Font> _ownedFonts = new List<Font>();
 
-        // Shared header + inline banner
+        // Shared header + inline banner + update banner + footer
         private Panel _headerPanel;
         private StatusBadge _statusBadge;
         private RoundButton _repairButton;
+
+        private PanelCard _updateBannerCard;
+        private Label _updateBannerText;
+        private RoundButton _updateNowBtn;
+        private RoundButton _updateLaterBtn;
+        private bool _updateBannerVisible;
+        private bool _updateBannerErrorMode;
+        private bool _updateDismissedThisSession;
+        private bool _isUpdateChecking;
+        private bool _isUpdateDownloading;
+        private Program.UpdateManifest _availableUpdate;
+        private CancellationTokenSource _updateCts;
+        private System.Windows.Forms.Timer _startupUpdateTimer;
+        private System.Windows.Forms.Timer _footerStatusTimer;
+
+        private Panel _footerPanel;
+        private Label _versionLabel;
+        private Label _checkUpdateLink;
+        private Label _updateFooterStatus;
+        private ToolTip _toolTip;
 
         private PanelCard _bannerCard;
         private Label _bannerText;
@@ -3146,8 +3901,10 @@ namespace MvC2Setup
 
             TryApplyAppIcon();
             BuildHeader();
+            BuildUpdateBanner();
             BuildBanner();
             BuildContentPages();
+            BuildFooter();
             LayoutMainRegions();
             RefreshHomeState();
         }
@@ -3235,6 +3992,29 @@ namespace MvC2Setup
                     _copyResetTimer.Dispose();
                     _copyResetTimer = null;
                 }
+                if (_startupUpdateTimer != null)
+                {
+                    try { _startupUpdateTimer.Stop(); } catch { }
+                    _startupUpdateTimer.Dispose();
+                    _startupUpdateTimer = null;
+                }
+                if (_footerStatusTimer != null)
+                {
+                    try { _footerStatusTimer.Stop(); } catch { }
+                    _footerStatusTimer.Dispose();
+                    _footerStatusTimer = null;
+                }
+                if (_updateCts != null)
+                {
+                    try { _updateCts.Cancel(); } catch { }
+                    _updateCts.Dispose();
+                    _updateCts = null;
+                }
+                if (_toolTip != null)
+                {
+                    try { _toolTip.Dispose(); } catch { }
+                    _toolTip = null;
+                }
                 if (_activeHostProcess != null)
                 {
                     try { _activeHostProcess.Dispose(); } catch { }
@@ -3272,6 +4052,9 @@ namespace MvC2Setup
                 return;
             }
             _initialActionStarted = true;
+
+            Program.TryCleanupTempUpdateDirAsync();
+            ScheduleStartupUpdateCheck();
 
             // Optional /page override for visual preview / screenshots
             if (!string.IsNullOrEmpty(_options.PageOverride))
@@ -3426,6 +4209,466 @@ namespace MvC2Setup
             _headerPanel.Controls.Add(_statusBadge);
             _headerPanel.Controls.Add(_repairButton);
             Controls.Add(_headerPanel);
+
+            _toolTip = new ToolTip();
+            _toolTip.SetToolTip(titleLabel, "Launcher v" + Program.LauncherVersion);
+        }
+
+        private void BuildUpdateBanner()
+        {
+            _updateBannerCard = new PanelCard();
+            _updateBannerCard.CornerRadius = S(10);
+            _updateBannerCard.BorderWidth = 1.2f;
+            _updateBannerCard.FillColor = Theme.InfoBg;
+            _updateBannerCard.BorderColor = Theme.Gold;
+            _updateBannerCard.Visible = false;
+
+            _updateBannerText = new Label();
+            _updateBannerText.UseMnemonic = false;
+            _updateBannerText.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Bold);
+            _updateBannerText.BackColor = Theme.InfoBg;
+            _updateBannerText.ForeColor = Theme.InfoText;
+            _updateBannerText.AutoSize = false;
+            _updateBannerText.TextAlign = ContentAlignment.MiddleLeft;
+            _updateBannerText.AutoEllipsis = true;
+
+            _updateNowBtn = new RoundButton();
+            _updateNowBtn.Text = "Update now";
+            _updateNowBtn.IsPrimary = true;
+            _updateNowBtn.CornerRadius = S(7);
+            _updateNowBtn.Font = MakeFont("Segoe UI", 8.75f, FontStyle.Bold);
+            _updateNowBtn.Click += delegate
+            {
+                OnUpdateNowClicked();
+            };
+
+            _updateLaterBtn = new RoundButton();
+            _updateLaterBtn.Text = "Later";
+            _updateLaterBtn.IsPrimary = false;
+            _updateLaterBtn.CornerRadius = S(7);
+            _updateLaterBtn.Font = MakeFont("Segoe UI", 8.75f, FontStyle.Bold);
+            _updateLaterBtn.Click += delegate
+            {
+                OnUpdateLaterClicked();
+            };
+
+            _updateBannerCard.Controls.Add(_updateBannerText);
+            _updateBannerCard.Controls.Add(_updateNowBtn);
+            _updateBannerCard.Controls.Add(_updateLaterBtn);
+            Controls.Add(_updateBannerCard);
+        }
+
+        private void BuildFooter()
+        {
+            _footerPanel = new Panel();
+            _footerPanel.BackColor = Theme.HeaderBg;
+            _footerPanel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (var pen = new Pen(Theme.BorderSubtle, 1f))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, _footerPanel.Width, 0);
+                }
+            };
+
+            int padX = S(32);
+            int rowH = S(32);
+
+            _versionLabel = new Label();
+            _versionLabel.UseMnemonic = false;
+            _versionLabel.Text = "Launcher v" + Program.LauncherVersion;
+            _versionLabel.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Regular);
+            _versionLabel.ForeColor = Theme.TextDim;
+            _versionLabel.BackColor = Theme.HeaderBg;
+            _versionLabel.AutoSize = true;
+            _versionLabel.Location = new Point(padX, S(8));
+            if (_toolTip != null)
+            {
+                _toolTip.SetToolTip(_versionLabel, "Launcher v" + Program.LauncherVersion);
+            }
+
+            var sepLabel = new Label();
+            sepLabel.UseMnemonic = false;
+            sepLabel.Text = "·";
+            sepLabel.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Bold);
+            sepLabel.ForeColor = Theme.TextDim;
+            sepLabel.BackColor = Theme.HeaderBg;
+            sepLabel.AutoSize = true;
+
+            _checkUpdateLink = new Label();
+            _checkUpdateLink.UseMnemonic = false;
+            _checkUpdateLink.Text = "Check for updates";
+            _checkUpdateLink.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Underline);
+            _checkUpdateLink.ForeColor = Theme.TextMuted;
+            _checkUpdateLink.BackColor = Theme.HeaderBg;
+            _checkUpdateLink.Cursor = Cursors.Hand;
+            _checkUpdateLink.AutoSize = true;
+            _checkUpdateLink.MouseEnter += delegate
+            {
+                if (!_isUpdateChecking && !_isUpdateDownloading)
+                {
+                    _checkUpdateLink.ForeColor = Theme.Gold;
+                }
+            };
+            _checkUpdateLink.MouseLeave += delegate
+            {
+                _checkUpdateLink.ForeColor = Theme.TextMuted;
+            };
+            _checkUpdateLink.Click += delegate
+            {
+                if (!_isUpdateChecking && !_isUpdateDownloading)
+                {
+                    StartUpdateCheck(true);
+                }
+            };
+
+            _updateFooterStatus = new Label();
+            _updateFooterStatus.UseMnemonic = false;
+            _updateFooterStatus.Text = string.Empty;
+            _updateFooterStatus.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Regular);
+            _updateFooterStatus.ForeColor = Theme.TextDim;
+            _updateFooterStatus.BackColor = Theme.HeaderBg;
+            _updateFooterStatus.AutoSize = false;
+            _updateFooterStatus.AutoEllipsis = true;
+            _updateFooterStatus.TextAlign = ContentAlignment.MiddleLeft;
+
+            _footerPanel.Controls.Add(_versionLabel);
+            _footerPanel.Controls.Add(sepLabel);
+            _footerPanel.Controls.Add(_checkUpdateLink);
+            _footerPanel.Controls.Add(_updateFooterStatus);
+
+            int verW = TextRenderer.MeasureText(_versionLabel.Text, _versionLabel.Font).Width;
+            int sepX = padX + verW + S(6);
+            sepLabel.Location = new Point(sepX, S(8));
+            int linkX = sepX + S(14);
+            _checkUpdateLink.Location = new Point(linkX, S(8));
+            int linkW = TextRenderer.MeasureText(_checkUpdateLink.Text, _checkUpdateLink.Font).Width;
+            int statusX = linkX + linkW + S(14);
+            _updateFooterStatus.Bounds = new Rectangle(statusX, S(1), Math.Max(S(120), ClientSize.Width - statusX - padX), rowH - S(2));
+
+            Controls.Add(_footerPanel);
+        }
+
+        private void ScheduleStartupUpdateCheck()
+        {
+            if (!string.IsNullOrEmpty(_options.PageOverride) &&
+                !_options.PageOverride.Equals("home", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (_startupUpdateTimer != null)
+            {
+                try { _startupUpdateTimer.Stop(); _startupUpdateTimer.Dispose(); } catch { }
+            }
+            _startupUpdateTimer = new System.Windows.Forms.Timer();
+            _startupUpdateTimer.Interval = 1500;
+            _startupUpdateTimer.Tick += delegate
+            {
+                if (_startupUpdateTimer != null)
+                {
+                    _startupUpdateTimer.Stop();
+                }
+                if (!IsDisposed)
+                {
+                    StartUpdateCheck(false);
+                }
+            };
+            _startupUpdateTimer.Start();
+        }
+
+        private void SetFooterUpdateStatus(string text, Color color, int autoClearMs)
+        {
+            if (IsDisposed || _updateFooterStatus == null)
+            {
+                return;
+            }
+            _updateFooterStatus.Text = text ?? string.Empty;
+            _updateFooterStatus.ForeColor = color;
+
+            if (_footerStatusTimer != null)
+            {
+                _footerStatusTimer.Stop();
+            }
+            if (autoClearMs > 0 && !string.IsNullOrEmpty(text))
+            {
+                if (_footerStatusTimer == null)
+                {
+                    _footerStatusTimer = new System.Windows.Forms.Timer();
+                    _footerStatusTimer.Tick += delegate
+                    {
+                        _footerStatusTimer.Stop();
+                        if (!IsDisposed && _updateFooterStatus != null && !_isUpdateChecking)
+                        {
+                            _updateFooterStatus.Text = string.Empty;
+                        }
+                    };
+                }
+                _footerStatusTimer.Interval = autoClearMs;
+                _footerStatusTimer.Start();
+            }
+        }
+
+        private void StartUpdateCheck(bool manual)
+        {
+            if (_isUpdateChecking || _isUpdateDownloading)
+            {
+                return;
+            }
+
+            _isUpdateChecking = true;
+            if (manual)
+            {
+                SetFooterUpdateStatus("Checking for updates...", Theme.TextMuted, 0);
+            }
+
+            string currentVer = Program.GetEffectiveLauncherVersion(_options);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Program.UpdateCheckResult res = Program.CheckForUpdate(currentVer);
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (IsDisposed) return;
+                        _isUpdateChecking = false;
+
+                        if (!res.Success)
+                        {
+                            if (manual)
+                            {
+                                SetFooterUpdateStatus("Could not check for updates", Theme.TextDim, 6000);
+                            }
+                            return;
+                        }
+
+                        if (res.UpdateAvailable && res.Manifest != null)
+                        {
+                            _availableUpdate = res.Manifest;
+                            if (manual)
+                            {
+                                _updateDismissedThisSession = false;
+                                SetFooterUpdateStatus(string.Empty, Theme.TextDim, 0);
+                            }
+                            if (!_updateDismissedThisSession)
+                            {
+                                ShowUpdateAvailableBanner(res.Manifest);
+                            }
+                        }
+                        else
+                        {
+                            if (manual)
+                            {
+                                SetFooterUpdateStatus("You're up to date", Theme.SuccessText, 6000);
+                            }
+                        }
+                    });
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        private void StyleUpdateBannerNormal()
+        {
+            _updateBannerErrorMode = false;
+            _updateBannerCard.FillColor = Theme.InfoBg;
+            _updateBannerCard.BorderColor = Theme.Gold;
+            _updateBannerText.BackColor = Theme.InfoBg;
+            _updateBannerText.ForeColor = Theme.InfoText;
+            _updateBannerCard.Invalidate();
+        }
+
+        private void StyleUpdateBannerError()
+        {
+            _updateBannerErrorMode = true;
+            _updateBannerCard.FillColor = Theme.ErrorBg;
+            _updateBannerCard.BorderColor = Theme.ErrorBorder;
+            _updateBannerText.BackColor = Theme.ErrorBg;
+            _updateBannerText.ForeColor = Theme.ErrorText;
+            _updateBannerCard.Invalidate();
+        }
+
+        private void ShowUpdateAvailableBanner(Program.UpdateManifest manifest)
+        {
+            StyleUpdateBannerNormal();
+            _updateBannerText.Text = "Update available: v" + manifest.Version;
+            _updateNowBtn.Text = "Update now";
+            _updateNowBtn.Enabled = true;
+            _updateNowBtn.Visible = true;
+            _updateLaterBtn.Text = "Later";
+            _updateLaterBtn.Enabled = true;
+            _updateBannerVisible = true;
+            LayoutMainRegions();
+        }
+
+        private void OnUpdateLaterClicked()
+        {
+            if (_isUpdateDownloading)
+            {
+                if (_updateCts != null && !_updateCts.IsCancellationRequested)
+                {
+                    _updateLaterBtn.Enabled = false;
+                    _updateBannerText.Text = "Cancelling update...";
+                    try { _updateCts.Cancel(); } catch { }
+                }
+                return;
+            }
+
+            if (!_updateBannerErrorMode)
+            {
+                _updateDismissedThisSession = true;
+            }
+            _updateBannerVisible = false;
+            LayoutMainRegions();
+        }
+
+        private void OnUpdateNowClicked()
+        {
+            if (_isUpdateDownloading || _availableUpdate == null)
+            {
+                return;
+            }
+
+            Program.UpdateManifest manifest = _availableUpdate;
+            _isUpdateDownloading = true;
+            StyleUpdateBannerNormal();
+            _updateNowBtn.Enabled = false;
+            _updateNowBtn.Text = "Updating...";
+            _updateLaterBtn.Text = "Cancel";
+            _updateLaterBtn.Enabled = true;
+            _updateBannerText.Text = "Downloading v" + manifest.Version + "... 0%";
+
+            if (_updateCts != null)
+            {
+                try { _updateCts.Dispose(); } catch { }
+            }
+            _updateCts = new CancellationTokenSource();
+            CancellationToken token = _updateCts.Token;
+
+            Thread worker = new Thread((ThreadStart)delegate
+            {
+                string downloadedPath = null;
+                string errorMsg = null;
+                bool cancelled = false;
+
+                try
+                {
+                    downloadedPath = Program.DownloadAndVerifyUpdate(manifest, token, delegate(long done, long total)
+                    {
+                        try
+                        {
+                            BeginInvoke((Action)delegate
+                            {
+                                if (IsDisposed || !_isUpdateDownloading) return;
+                                if (total > 0)
+                                {
+                                    int pct = (int)Math.Min(100L, (done * 100L) / total);
+                                    if (pct >= 100)
+                                    {
+                                        _updateBannerText.Text = string.Format(
+                                            "Verifying v{0} (SHA-256)... ({1:0.1} MB)",
+                                            manifest.Version,
+                                            done / 1048576.0);
+                                    }
+                                    else
+                                    {
+                                        _updateBannerText.Text = string.Format(
+                                            "Downloading v{0}... {1}% ({2:0.1} / {3:0.1} MB)",
+                                            manifest.Version,
+                                            pct,
+                                            done / 1048576.0,
+                                            total / 1048576.0);
+                                    }
+                                }
+                                else
+                                {
+                                    _updateBannerText.Text = string.Format(
+                                        "Downloading v{0}... {1:0.1} MB",
+                                        manifest.Version,
+                                        done / 1048576.0);
+                                }
+                            });
+                        }
+                        catch
+                        {
+                        }
+                    });
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelled = true;
+                }
+                catch (Exception ex)
+                {
+                    if (token.IsCancellationRequested)
+                    {
+                        cancelled = true;
+                    }
+                    else
+                    {
+                        errorMsg = ex.Message;
+                    }
+                }
+
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (IsDisposed) return;
+                        _isUpdateDownloading = false;
+
+                        if (cancelled)
+                        {
+                            ShowUpdateAvailableBanner(manifest);
+                            return;
+                        }
+
+                        if (!string.IsNullOrEmpty(errorMsg) || string.IsNullOrEmpty(downloadedPath))
+                        {
+                            StyleUpdateBannerError();
+                            _updateBannerText.Text = "Update failed: " + (string.IsNullOrEmpty(errorMsg) ? "Download error." : errorMsg);
+                            _updateNowBtn.Text = "Retry";
+                            _updateNowBtn.Enabled = true;
+                            _updateLaterBtn.Text = "Dismiss";
+                            _updateLaterBtn.Enabled = true;
+                            _updateBannerVisible = true;
+                            LayoutMainRegions();
+                            return;
+                        }
+
+                        try
+                        {
+                            string currentExe = Path.GetFullPath(Application.ExecutablePath);
+                            string currentDir = Path.GetDirectoryName(currentExe);
+                            var psi = new ProcessStartInfo
+                            {
+                                FileName = downloadedPath,
+                                Arguments = "/applyupdate \"" + currentExe + "\"",
+                                WorkingDirectory = string.IsNullOrEmpty(currentDir) ? Environment.CurrentDirectory : currentDir,
+                                UseShellExecute = false
+                            };
+                            Process.Start(psi);
+                            ExitCode = 0;
+                            Application.Exit();
+                        }
+                        catch (Exception launchEx)
+                        {
+                            StyleUpdateBannerError();
+                            _updateBannerText.Text = "Update failed: " + launchEx.Message;
+                            _updateNowBtn.Text = "Retry";
+                            _updateNowBtn.Enabled = true;
+                            _updateLaterBtn.Text = "Dismiss";
+                            _updateLaterBtn.Enabled = true;
+                        }
+                    });
+                }
+                catch
+                {
+                }
+            });
+            worker.IsBackground = true;
+            worker.Start();
         }
 
         private void BuildBanner()
@@ -3491,9 +4734,9 @@ namespace MvC2Setup
             _homeInstalledView.Dock = DockStyle.Fill;
 
             int padX = S(32);
-            int padTop = S(18);
+            int padTop = S(14);
             int gap = S(22);
-            int cardH = S(472);
+            int cardH = S(468);
             int leftW = S(368);
             int rightW = ClientSize.Width - padX * 2 - gap - leftW;
 
@@ -3877,7 +5120,7 @@ namespace MvC2Setup
             friendCard.Controls.Add(_roomPanel);
 
             // BOTTOM SETTINGS BAR: Controller input backend toggle (SDL3 vs XInput)
-            int barTop = padTop + cardH + S(14);
+            int barTop = padTop + cardH + S(12);
             int barH = S(64);
             int barW = ClientSize.Width - padX * 2;
 
@@ -4211,10 +5454,33 @@ namespace MvC2Setup
         private void LayoutMainRegions()
         {
             int topY = _headerPanel.Bottom;
+            int bPadX = S(32);
+
+            if (_updateBannerVisible && _updateBannerCard != null)
+            {
+                int uTop = topY + S(10);
+                int uH = S(44);
+                _updateBannerCard.Bounds = new Rectangle(bPadX, uTop, ClientSize.Width - bPadX * 2, uH);
+                int laterW = S(76);
+                int nowW = S(112);
+                int btnH = S(30);
+                int btnY = (uH - btnH) / 2;
+                int rightPad = S(10);
+                int btnGap = S(8);
+                _updateLaterBtn.Bounds = new Rectangle(_updateBannerCard.Width - rightPad - laterW, btnY, laterW, btnH);
+                _updateNowBtn.Bounds = new Rectangle(_updateLaterBtn.Left - btnGap - nowW, btnY, nowW, btnH);
+                _updateBannerText.Bounds = new Rectangle(S(16), 0, Math.Max(S(100), _updateNowBtn.Left - S(26)), uH);
+                _updateBannerCard.Visible = true;
+                topY = _updateBannerCard.Bottom;
+            }
+            else if (_updateBannerCard != null)
+            {
+                _updateBannerCard.Visible = false;
+            }
+
             if (_bannerKind != BannerKind.None)
             {
-                int bPadX = S(32);
-                int bTop = topY + S(12);
+                int bTop = topY + S(10);
                 int bH = S(42);
                 _bannerCard.Bounds = new Rectangle(bPadX, bTop, ClientSize.Width - bPadX * 2, bH);
                 _bannerDismissBtn.Bounds = new Rectangle(_bannerCard.Width - S(36), S(7), S(28), S(28));
@@ -4227,7 +5493,14 @@ namespace MvC2Setup
                 _bannerCard.Visible = false;
             }
 
-            _contentHost.Bounds = new Rectangle(0, topY, ClientSize.Width, Math.Max(S(200), ClientSize.Height - topY));
+            int footerH = S(32);
+            if (_footerPanel != null)
+            {
+                _footerPanel.Bounds = new Rectangle(0, ClientSize.Height - footerH, ClientSize.Width, footerH);
+            }
+
+            int contentH = Math.Max(S(200), ClientSize.Height - footerH - topY);
+            _contentHost.Bounds = new Rectangle(0, topY, ClientSize.Width, contentH);
         }
 
         private void ShowBanner(BannerKind kind, string message)
