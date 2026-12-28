@@ -1,6 +1,6 @@
 # mvc2-store
 
-One-click Windows installer for the **Marvel vs. Capcom 2** NAOMI arcade fan decompilation ([gibletto/mvc2-naomi-dc](https://github.com/gibletto/mvc2-naomi-dc) v1.1.3).
+One-click Windows installer for the **Marvel vs. Capcom 2** NAOMI arcade fan decompilation ([gibletto/mvc2-naomi-dc](https://github.com/gibletto/mvc2-naomi-dc) v1.1.4).
 
 **No game data or ROMs are included.** Bring your own `mvsc2.zip` arcade ROM.
 
@@ -11,7 +11,7 @@ One-click Windows installer for the **Marvel vs. Capcom 2** NAOMI arcade fan dec
 ## How to use
 
 1. Download and run `mvc2-installer.exe`.
-2. The installer downloads the v1.1.3 native build into `C:\Games\MvC2\Arcade-Native`, finds or asks for your own `mvsc2.zip` arcade ROM, configures fullscreen 4:3 upscaled GPU rendering and rollback netplay (keeping the normal Secret Factor points grind), and creates Desktop shortcuts:
+2. The installer downloads the v1.1.4 native build into `C:\Games\MvC2\Arcade-Native`, finds or asks for your own `mvsc2.zip` arcade ROM, configures fullscreen 4:3 upscaled GPU rendering and rollback netplay (keeping the normal Secret Factor points grind), and creates Desktop shortcuts:
    - **Marvel vs Capcom 2**
    - **Marvel vs Capcom 2 - Multiplayer**
 3. Run with `/multiplayer` (or use the Multiplayer shortcut) to open the play chooser directly.

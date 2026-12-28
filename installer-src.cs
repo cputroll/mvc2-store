@@ -19,7 +19,7 @@ namespace MvC2Setup
         private const string SetupDir = @"C:\Games\MvC2";
         private const string SetupExeName = "MvC2-Setup.exe";
         private const string InstallDir = @"C:\Games\MvC2\Arcade-Native";
-        private const string ReleaseUrl = "https://github.com/gibletto/mvc2-naomi-dc/releases/download/1.1.3/mvc2-windows-1.1.3.zip";
+        private const string ReleaseUrl = "https://github.com/gibletto/mvc2-naomi-dc/releases/download/1.1.4/mvc2-windows-1.1.4.zip";
         private const string ShortcutName = "Marvel vs Capcom 2.lnk";
         private const string MultiplayerShortcutName = "Marvel vs Capcom 2 - Multiplayer.lnk";
 
@@ -1156,17 +1156,17 @@ namespace MvC2Setup
                 Directory.CreateDirectory(InstallDir);
 
                 string tempRoot = Path.Combine(Path.GetTempPath(), "mvc2-setup-" + Guid.NewGuid().ToString("N"));
-                string tempZip = Path.Combine(tempRoot, "mvc2-windows-1.1.3.zip");
+                string tempZip = Path.Combine(tempRoot, "mvc2-windows-1.1.4.zip");
                 string tempExtract = Path.Combine(tempRoot, "extract");
 
                 try
                 {
                     Directory.CreateDirectory(tempRoot);
-                    UpdateUi("Downloading Marvel vs. Capcom 2 build (1.1.3)...", ReleaseUrl, 15, false);
+                    UpdateUi("Downloading Marvel vs. Capcom 2 build (1.1.4)...", ReleaseUrl, 15, false);
 
                     using (var client = new WebClient())
                     {
-                        client.Headers.Add(HttpRequestHeader.UserAgent, "MvC2-Setup/1.1.3");
+                        client.Headers.Add(HttpRequestHeader.UserAgent, "MvC2-Setup/1.1.4");
                         var done = new ManualResetEventSlim(false);
                         Exception downloadError = null;
 
@@ -1176,7 +1176,7 @@ namespace MvC2Setup
                             string detail = ev.TotalBytesToReceive > 0
                                 ? string.Format("{0:0.0} MB / {1:0.0} MB", ev.BytesReceived / 1048576.0, ev.TotalBytesToReceive / 1048576.0)
                                 : string.Format("{0:0.0} MB downloaded", ev.BytesReceived / 1048576.0);
-                            UpdateUi("Downloading Marvel vs. Capcom 2 build (1.1.3)...", detail, pct, false);
+                            UpdateUi("Downloading Marvel vs. Capcom 2 build (1.1.4)...", detail, pct, false);
                         };
 
                         client.DownloadFileCompleted += (s, ev) =>
