@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -14,20 +15,1025 @@ using System.Windows.Forms;
 
 namespace MvC2Setup
 {
+    internal static class Theme
+    {
+        public static readonly Color Bg = Color.FromArgb(14, 18, 23);           // #0E1217
+        public static readonly Color HeaderBg = Color.FromArgb(18, 24, 32);     // #121820
+        public static readonly Color CardBg = Color.FromArgb(36, 43, 52);       // #242B34
+        public static readonly Color CardBgAlt = Color.FromArgb(26, 33, 42);    // #1A212A
+        public static readonly Color InsetBg = Color.FromArgb(20, 26, 34);      // #141A22
+        public static readonly Color TileBg = Color.FromArgb(27, 34, 43);       // #1B222B
+        public static readonly Color TileHover = Color.FromArgb(43, 52, 65);    // #2B3441
+        public static readonly Color TilePressed = Color.FromArgb(22, 28, 36);  // #161C24
+        public static readonly Color InputBg = Color.FromArgb(16, 21, 28);      // #10151C
+
+        public static readonly Color Border = Color.FromArgb(52, 62, 76);       // #343E4C
+        public static readonly Color BorderSubtle = Color.FromArgb(37, 45, 56); // #252D38
+
+        public static readonly Color Gold = Color.FromArgb(232, 192, 112);      // #E8C070
+        public static readonly Color GoldHover = Color.FromArgb(244, 209, 134); // #F4D186
+        public static readonly Color GoldPressed = Color.FromArgb(208, 166, 84);// #D0A654
+        public static readonly Color GoldInk = Color.FromArgb(18, 22, 29);      // #12161D
+
+        public static readonly Color SecondaryBtn = Color.FromArgb(40, 48, 59);
+        public static readonly Color SecondaryHover = Color.FromArgb(52, 62, 76);
+        public static readonly Color SecondaryPressed = Color.FromArgb(30, 37, 46);
+
+        public static readonly Color TextPrimary = Color.FromArgb(243, 246, 250);
+        public static readonly Color TextMuted = Color.FromArgb(154, 166, 181);
+        public static readonly Color TextDim = Color.FromArgb(112, 124, 140);
+
+        public static readonly Color SuccessBg = Color.FromArgb(20, 45, 35);
+        public static readonly Color SuccessBorder = Color.FromArgb(47, 125, 91);
+        public static readonly Color SuccessText = Color.FromArgb(110, 231, 183);
+
+        public static readonly Color WarnBg = Color.FromArgb(45, 37, 22);
+        public static readonly Color WarnBorder = Color.FromArgb(128, 99, 46);
+        public static readonly Color WarnText = Color.FromArgb(240, 204, 128);
+
+        public static readonly Color ErrorBg = Color.FromArgb(58, 24, 31);
+        public static readonly Color ErrorBorder = Color.FromArgb(186, 66, 80);
+        public static readonly Color ErrorText = Color.FromArgb(255, 214, 220);
+
+        public static readonly Color InfoBg = Color.FromArgb(42, 36, 24);
+        public static readonly Color InfoBorder = Color.FromArgb(148, 118, 60);
+        public static readonly Color InfoText = Color.FromArgb(246, 224, 174);
+    }
+
+    internal static class GfxUtil
+    {
+        public static GraphicsPath CreateRoundedRect(RectangleF rect, float radius)
+        {
+            var path = new GraphicsPath();
+            if (rect.Width <= 0f || rect.Height <= 0f)
+            {
+                return path;
+            }
+
+            float maxR = Math.Min(rect.Width, rect.Height) * 0.5f;
+            float r = Math.Max(0f, Math.Min(radius, maxR));
+            if (r < 0.5f)
+            {
+                path.AddRectangle(rect);
+                return path;
+            }
+
+            float d = r * 2f;
+            path.AddArc(rect.X, rect.Y, d, d, 180f, 90f);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270f, 90f);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0f, 90f);
+            path.AddArc(rect.X, rect.Bottom - d, d, d, 90f, 90f);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    internal class PanelCard : Panel
+    {
+        public Color FillColor { get; set; }
+        public Color BorderColor { get; set; }
+        public int CornerRadius { get; set; }
+        public float BorderWidth { get; set; }
+
+        public PanelCard()
+        {
+            FillColor = Theme.CardBg;
+            BorderColor = Theme.Border;
+            CornerRadius = 12;
+            BorderWidth = 1f;
+            BackColor = Theme.Bg;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw |
+                ControlStyles.SupportsTransparentBackColor,
+                true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            Color parentBg = Parent != null ? Parent.BackColor : Theme.Bg;
+            using (var clearBrush = new SolidBrush(parentBg))
+            {
+                g.FillRectangle(clearBrush, ClientRectangle);
+            }
+
+            RectangleF rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = GfxUtil.CreateRoundedRect(rect, CornerRadius))
+            {
+                using (var fillBrush = new SolidBrush(FillColor))
+                {
+                    g.FillPath(fillBrush, path);
+                }
+
+                if (BorderWidth > 0f)
+                {
+                    using (var pen = new Pen(BorderColor, BorderWidth))
+                    {
+                        g.DrawPath(pen, path);
+                    }
+                }
+            }
+        }
+    }
+
+    internal sealed class RoundButton : Button
+    {
+        private bool _hovered;
+        private bool _pressed;
+
+        public bool IsPrimary { get; set; }
+        public int CornerRadius { get; set; }
+        public Color CustomFill { get; set; }
+        public Color CustomHover { get; set; }
+        public Color CustomPressed { get; set; }
+        public Color CustomBorder { get; set; }
+        public Color CustomForeColor { get; set; }
+        public bool UseCustomColors { get; set; }
+
+        public RoundButton()
+        {
+            IsPrimary = true;
+            CornerRadius = 10;
+            UseCustomColors = false;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            _hovered = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hovered = false;
+            _pressed = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs mevent)
+        {
+            if (mevent.Button == MouseButtons.Left)
+            {
+                _pressed = true;
+                Invalidate();
+            }
+            base.OnMouseDown(mevent);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs mevent)
+        {
+            _pressed = false;
+            Invalidate();
+            base.OnMouseUp(mevent);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnGotFocus(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs pevent)
+        {
+            Graphics g = pevent.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            Color parentBg = Parent != null ? Parent.BackColor : Theme.CardBg;
+            PanelCard parentCard = Parent as PanelCard;
+            if (parentCard != null)
+            {
+                parentBg = parentCard.FillColor;
+            }
+            using (var clearBrush = new SolidBrush(parentBg))
+            {
+                g.FillRectangle(clearBrush, ClientRectangle);
+            }
+
+            Color fill;
+            Color border;
+            Color fg;
+
+            if (!Enabled)
+            {
+                fill = Color.FromArgb(46, 53, 63);
+                border = Theme.BorderSubtle;
+                fg = Theme.TextDim;
+            }
+            else if (UseCustomColors)
+            {
+                fill = _pressed ? CustomPressed : (_hovered ? CustomHover : CustomFill);
+                border = (_hovered || Focused) ? Theme.Gold : CustomBorder;
+                fg = CustomForeColor;
+            }
+            else if (IsPrimary)
+            {
+                fill = _pressed ? Theme.GoldPressed : (_hovered ? Theme.GoldHover : Theme.Gold);
+                border = Focused ? Color.White : fill;
+                fg = Theme.GoldInk;
+            }
+            else
+            {
+                fill = _pressed ? Theme.SecondaryPressed : (_hovered ? Theme.SecondaryHover : Theme.SecondaryBtn);
+                border = (_hovered || Focused) ? Theme.Gold : Theme.Border;
+                fg = Theme.TextPrimary;
+            }
+
+            RectangleF rect = new RectangleF(1f, 1f, Width - 2.5f, Height - 2.5f);
+            using (GraphicsPath path = GfxUtil.CreateRoundedRect(rect, CornerRadius))
+            {
+                using (var fillBrush = new SolidBrush(fill))
+                {
+                    g.FillPath(fillBrush, path);
+                }
+
+                float penWidth = Focused && ShowFocusCues ? 1.6f : 1.0f;
+                using (var pen = new Pen(border, penWidth))
+                {
+                    g.DrawPath(pen, path);
+                }
+            }
+
+            TextRenderer.DrawText(
+                g,
+                Text,
+                Font,
+                ClientRectangle,
+                fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    internal sealed class ActionTileButton : Button
+    {
+        private bool _hovered;
+        private bool _pressed;
+        private readonly float _scale;
+
+        public string TitleText { get; set; }
+        public string SubtitleText { get; set; }
+        public Font TitleFont { get; set; }
+        public Font SubtitleFont { get; set; }
+        public int CornerRadius { get; set; }
+
+        public ActionTileButton(float scale)
+        {
+            _scale = scale;
+            TitleText = string.Empty;
+            SubtitleText = string.Empty;
+            CornerRadius = (int)Math.Round(10 * scale);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+        }
+
+        private int S(int px)
+        {
+            return (int)Math.Round(px * _scale);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            _hovered = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hovered = false;
+            _pressed = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs mevent)
+        {
+            if (mevent.Button == MouseButtons.Left)
+            {
+                _pressed = true;
+                Invalidate();
+            }
+            base.OnMouseDown(mevent);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs mevent)
+        {
+            _pressed = false;
+            Invalidate();
+            base.OnMouseUp(mevent);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnGotFocus(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs pevent)
+        {
+            Graphics g = pevent.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            Color parentBg = Theme.CardBg;
+            PanelCard parentCard = Parent as PanelCard;
+            if (parentCard != null)
+            {
+                parentBg = parentCard.FillColor;
+            }
+            else if (Parent != null)
+            {
+                parentBg = Parent.BackColor;
+            }
+
+            using (var clearBrush = new SolidBrush(parentBg))
+            {
+                g.FillRectangle(clearBrush, ClientRectangle);
+            }
+
+            Color bg = _pressed ? Theme.TilePressed : (_hovered ? Theme.TileHover : Theme.TileBg);
+            Color border = (_hovered || Focused) ? Theme.Gold : Theme.Border;
+            Color accentBar = (_hovered || Focused) ? Theme.Gold : Color.FromArgb(68, 82, 100);
+
+            RectangleF rect = new RectangleF(1f, 1f, Width - 2.5f, Height - 2.5f);
+            using (GraphicsPath path = GfxUtil.CreateRoundedRect(rect, CornerRadius))
+            {
+                using (var bgBrush = new SolidBrush(bg))
+                {
+                    g.FillPath(bgBrush, path);
+                }
+
+                // Clip left accent bar inside rounded card
+                Region oldClip = g.Clip;
+                g.SetClip(path, CombineMode.Intersect);
+                using (var barBrush = new SolidBrush(accentBar))
+                {
+                    g.FillRectangle(barBrush, 0, 0, S(5), Height);
+                }
+                g.Clip = oldClip;
+
+                using (var borderPen = new Pen(border, (_hovered || Focused) ? 1.3f : 1f))
+                {
+                    g.DrawPath(borderPen, path);
+                }
+            }
+
+            int leftPad = S(18);
+            int rightArrowArea = S(34);
+            int textW = Math.Max(S(60), Width - leftPad - rightArrowArea);
+            int topPad = S(9);
+            int titleH = S(22);
+
+            Font tf = TitleFont ?? Font;
+            Font sf = SubtitleFont ?? Font;
+
+            Rectangle titleRect = new Rectangle(leftPad, topPad, textW, titleH);
+            TextRenderer.DrawText(
+                g,
+                TitleText,
+                tf,
+                titleRect,
+                Theme.TextPrimary,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            Rectangle subRect = new Rectangle(leftPad, topPad + titleH + S(2), textW, Height - (topPad + titleH + S(8)));
+            TextRenderer.DrawText(
+                g,
+                SubtitleText,
+                sf,
+                subRect,
+                Theme.TextMuted,
+                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+
+            // Crisp vector chevron arrow on the right
+            int cx = Width - S(18);
+            int cy = Height / 2;
+            int arm = S(5);
+            Color arrowColor = (_hovered || Focused) ? Theme.Gold : Theme.TextDim;
+            using (var arrowPen = new Pen(arrowColor, Math.Max(1.8f, 1.8f * _scale)))
+            {
+                arrowPen.StartCap = LineCap.Round;
+                arrowPen.EndCap = LineCap.Round;
+                arrowPen.LineJoin = LineJoin.Round;
+                g.DrawLines(arrowPen, new Point[]
+                {
+                    new Point(cx - arm, cy - arm),
+                    new Point(cx, cy),
+                    new Point(cx - arm, cy + arm)
+                });
+            }
+        }
+    }
+
+    internal sealed class StatusBadge : Control
+    {
+        private readonly float _scale;
+        public Color FillColor { get; set; }
+        public Color BorderColor { get; set; }
+        public Color DotColor { get; set; }
+
+        public StatusBadge(float scale)
+        {
+            _scale = scale;
+            FillColor = Theme.SuccessBg;
+            BorderColor = Theme.SuccessBorder;
+            DotColor = Theme.SuccessText;
+            ForeColor = Theme.SuccessText;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+        }
+
+        private int S(int px)
+        {
+            return (int)Math.Round(px * _scale);
+        }
+
+        public void SetInstalled(string versionText)
+        {
+            FillColor = Theme.SuccessBg;
+            BorderColor = Theme.SuccessBorder;
+            DotColor = Theme.SuccessText;
+            ForeColor = Theme.SuccessText;
+            Text = "Installed: " + versionText;
+            Invalidate();
+        }
+
+        public void SetNotInstalled()
+        {
+            FillColor = Theme.WarnBg;
+            BorderColor = Theme.WarnBorder;
+            DotColor = Theme.Gold;
+            ForeColor = Theme.WarnText;
+            Text = "Not installed";
+            Invalidate();
+        }
+
+        public void SetWorking(string label)
+        {
+            FillColor = Theme.InfoBg;
+            BorderColor = Theme.InfoBorder;
+            DotColor = Theme.Gold;
+            ForeColor = Theme.InfoText;
+            Text = label;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            Color parentBg = Parent != null ? Parent.BackColor : Theme.HeaderBg;
+            using (var clearBrush = new SolidBrush(parentBg))
+            {
+                g.FillRectangle(clearBrush, ClientRectangle);
+            }
+
+            RectangleF rect = new RectangleF(1f, 1f, Width - 2.5f, Height - 2.5f);
+            float radius = rect.Height * 0.5f;
+            using (GraphicsPath path = GfxUtil.CreateRoundedRect(rect, radius))
+            {
+                using (var bgBrush = new SolidBrush(FillColor))
+                {
+                    g.FillPath(bgBrush, path);
+                }
+                using (var pen = new Pen(BorderColor, 1f))
+                {
+                    g.DrawPath(pen, path);
+                }
+            }
+
+            int dotSize = S(7);
+            int dotX = S(12);
+            int dotY = (Height - dotSize) / 2;
+            using (var dotBrush = new SolidBrush(DotColor))
+            {
+                g.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
+            }
+
+            Rectangle textRect = new Rectangle(dotX + dotSize + S(8), 0, Width - (dotX + dotSize + S(16)), Height);
+            TextRenderer.DrawText(
+                g,
+                Text,
+                Font,
+                textRect,
+                ForeColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    internal sealed class GoldProgressBar : Control
+    {
+        private int _value;
+        private bool _marquee;
+        private float _marqueePhase;
+        private readonly System.Windows.Forms.Timer _timer;
+
+        public int Value
+        {
+            get { return _value; }
+            set
+            {
+                int clamped = Math.Max(0, Math.Min(100, value));
+                if (_value != clamped)
+                {
+                    _value = clamped;
+                    Invalidate();
+                }
+            }
+        }
+
+        public bool Marquee
+        {
+            get { return _marquee; }
+            set
+            {
+                if (_marquee != value)
+                {
+                    _marquee = value;
+                    if (_marquee)
+                    {
+                        _marqueePhase = 0f;
+                        _timer.Start();
+                    }
+                    else
+                    {
+                        _timer.Stop();
+                    }
+                    Invalidate();
+                }
+            }
+        }
+
+        public GoldProgressBar()
+        {
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+
+            _timer = new System.Windows.Forms.Timer();
+            _timer.Interval = 30;
+            _timer.Tick += delegate
+            {
+                _marqueePhase += 0.025f;
+                if (_marqueePhase > 1.35f)
+                {
+                    _marqueePhase = -0.35f;
+                }
+                Invalidate();
+            };
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _timer.Stop();
+                _timer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            Color parentBg = Theme.CardBg;
+            PanelCard parentCard = Parent as PanelCard;
+            if (parentCard != null)
+            {
+                parentBg = parentCard.FillColor;
+            }
+            using (var clearBrush = new SolidBrush(parentBg))
+            {
+                g.FillRectangle(clearBrush, ClientRectangle);
+            }
+
+            RectangleF trackRect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            float radius = trackRect.Height * 0.5f;
+
+            using (GraphicsPath trackPath = GfxUtil.CreateRoundedRect(trackRect, radius))
+            {
+                using (var trackBrush = new SolidBrush(Theme.InputBg))
+                {
+                    g.FillPath(trackBrush, trackPath);
+                }
+
+                Region oldClip = g.Clip;
+                g.SetClip(trackPath, CombineMode.Intersect);
+
+                if (_marquee)
+                {
+                    float segW = Math.Max(trackRect.Width * 0.28f, trackRect.Height * 2f);
+                    float segX = trackRect.X + _marqueePhase * trackRect.Width;
+                    RectangleF segRect = new RectangleF(segX, trackRect.Y, segW, trackRect.Height);
+                    using (GraphicsPath fillPath = GfxUtil.CreateRoundedRect(segRect, radius))
+                    using (var fillBrush = new LinearGradientBrush(segRect, Theme.GoldPressed, Theme.GoldHover, LinearGradientMode.Horizontal))
+                    {
+                        g.FillPath(fillBrush, fillPath);
+                    }
+                }
+                else if (_value > 0)
+                {
+                    float fillW = Math.Max(trackRect.Height, trackRect.Width * (_value / 100f));
+                    RectangleF fillRect = new RectangleF(trackRect.X, trackRect.Y, Math.Min(fillW, trackRect.Width), trackRect.Height);
+                    using (GraphicsPath fillPath = GfxUtil.CreateRoundedRect(fillRect, radius))
+                    using (var fillBrush = new LinearGradientBrush(fillRect, Theme.GoldPressed, Theme.Gold, LinearGradientMode.Horizontal))
+                    {
+                        g.FillPath(fillBrush, fillPath);
+                    }
+                }
+
+                g.Clip = oldClip;
+
+                using (var borderPen = new Pen(Theme.Border, 1f))
+                {
+                    g.DrawPath(borderPen, trackPath);
+                }
+            }
+        }
+    }
+
+    internal sealed class RoundedTextInput : PanelCard
+    {
+        private readonly TextBox _textBox;
+        private readonly Label _placeholder;
+        private readonly float _scale;
+
+        public TextBox InnerTextBox
+        {
+            get { return _textBox; }
+        }
+
+        public string InputText
+        {
+            get { return _textBox.Text; }
+            set
+            {
+                _textBox.Text = value ?? string.Empty;
+                UpdatePlaceholder();
+            }
+        }
+
+        public string PlaceholderText
+        {
+            get { return _placeholder.Text; }
+            set { _placeholder.Text = value ?? string.Empty; }
+        }
+
+        public event EventHandler EnterPressed;
+
+        public RoundedTextInput(float scale, Font inputFont, Font placeholderFont)
+        {
+            _scale = scale;
+            FillColor = Theme.InputBg;
+            BorderColor = Theme.Border;
+            CornerRadius = (int)Math.Round(9 * scale);
+            BorderWidth = 1.2f;
+            Cursor = Cursors.IBeam;
+
+            _textBox = new TextBox();
+            _textBox.BorderStyle = BorderStyle.None;
+            _textBox.BackColor = Theme.InputBg;
+            _textBox.ForeColor = Theme.TextPrimary;
+            _textBox.Font = inputFont;
+            _textBox.GotFocus += delegate
+            {
+                BorderColor = Theme.Gold;
+                Invalidate();
+            };
+            _textBox.LostFocus += delegate
+            {
+                BorderColor = Theme.Border;
+                Invalidate();
+            };
+            _textBox.TextChanged += delegate
+            {
+                UpdatePlaceholder();
+            };
+            _textBox.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    EventHandler handler = EnterPressed;
+                    if (handler != null)
+                    {
+                        handler(this, EventArgs.Empty);
+                    }
+                }
+            };
+
+            _placeholder = new Label();
+            _placeholder.BackColor = Theme.InputBg;
+            _placeholder.ForeColor = Theme.TextDim;
+            _placeholder.Font = placeholderFont;
+            _placeholder.AutoEllipsis = true;
+            _placeholder.Cursor = Cursors.IBeam;
+            _placeholder.Click += delegate
+            {
+                _textBox.Focus();
+            };
+
+            Controls.Add(_textBox);
+            Controls.Add(_placeholder);
+            _placeholder.BringToFront();
+
+            Click += delegate
+            {
+                _textBox.Focus();
+            };
+            Resize += delegate
+            {
+                LayoutInner();
+            };
+        }
+
+        private int S(int px)
+        {
+            return (int)Math.Round(px * _scale);
+        }
+
+        private void LayoutInner()
+        {
+            int padX = S(12);
+            int tbH = _textBox.PreferredHeight;
+            int topY = Math.Max(S(4), (Height - tbH) / 2);
+            int innerW = Math.Max(S(40), Width - padX * 2);
+
+            _textBox.SetBounds(padX, topY, innerW, tbH);
+            _placeholder.SetBounds(padX + S(1), topY + S(1), innerW - S(2), tbH);
+        }
+
+        private void UpdatePlaceholder()
+        {
+            _placeholder.Visible = string.IsNullOrEmpty(_textBox.Text);
+        }
+
+        public void FocusInput()
+        {
+            _textBox.Focus();
+            _textBox.SelectionStart = _textBox.Text.Length;
+        }
+    }
+
+    internal sealed class SegmentedToggle : Control
+    {
+        private readonly float _scale;
+        private int _selectedIndex;
+        private int _hoverIndex = -1;
+        private string _leftLabel;
+        private string _rightLabel;
+
+        public int SelectedIndex
+        {
+            get { return _selectedIndex; }
+            set
+            {
+                int clamped = value == 1 ? 1 : 0;
+                if (_selectedIndex != clamped)
+                {
+                    _selectedIndex = clamped;
+                    Invalidate();
+                    EventHandler handler = SelectedIndexChanged;
+                    if (handler != null)
+                    {
+                        handler(this, EventArgs.Empty);
+                    }
+                }
+            }
+        }
+
+        public event EventHandler SelectedIndexChanged;
+
+        public SegmentedToggle(float scale, string leftLabel, string rightLabel)
+        {
+            _scale = scale;
+            _leftLabel = leftLabel ?? string.Empty;
+            _rightLabel = rightLabel ?? string.Empty;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw |
+                ControlStyles.Selectable,
+                true);
+        }
+
+        private int S(int px)
+        {
+            return (int)Math.Round(px * _scale);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int idx = e.X < Width / 2 ? 0 : 1;
+            if (_hoverIndex != idx)
+            {
+                _hoverIndex = idx;
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hoverIndex != -1)
+            {
+                _hoverIndex = -1;
+                Invalidate();
+            }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                Focus();
+                SelectedIndex = e.X < Width / 2 ? 0 : 1;
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Left)
+            {
+                SelectedIndex = 0;
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.Right)
+            {
+                SelectedIndex = 1;
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+            {
+                SelectedIndex = _selectedIndex == 0 ? 1 : 0;
+                e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnGotFocus(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            Color parentBg = Theme.CardBg;
+            PanelCard parentCard = Parent as PanelCard;
+            if (parentCard != null)
+            {
+                parentBg = parentCard.FillColor;
+            }
+            else if (Parent != null)
+            {
+                parentBg = Parent.BackColor;
+            }
+
+            using (var clearBrush = new SolidBrush(parentBg))
+            {
+                g.FillRectangle(clearBrush, ClientRectangle);
+            }
+
+            RectangleF track = new RectangleF(1f, 1f, Width - 2.5f, Height - 2.5f);
+            float trackRadius = S(9);
+            using (GraphicsPath trackPath = GfxUtil.CreateRoundedRect(track, trackRadius))
+            {
+                using (var bgBrush = new SolidBrush(Theme.InputBg))
+                {
+                    g.FillPath(bgBrush, trackPath);
+                }
+                using (var borderPen = new Pen(Focused ? Theme.Gold : Theme.Border, 1.1f))
+                {
+                    g.DrawPath(borderPen, trackPath);
+                }
+            }
+
+            int pad = S(3);
+            int halfW = (Width - pad * 2) / 2;
+            Rectangle leftRect = new Rectangle(pad, pad, halfW, Height - pad * 2);
+            Rectangle rightRect = new Rectangle(pad + halfW, pad, Width - pad * 2 - halfW, Height - pad * 2);
+
+            DrawSegment(g, leftRect, _leftLabel, _selectedIndex == 0, _hoverIndex == 0);
+            DrawSegment(g, rightRect, _rightLabel, _selectedIndex == 1, _hoverIndex == 1);
+        }
+
+        private void DrawSegment(Graphics g, Rectangle rect, string label, bool selected, bool hovered)
+        {
+            RectangleF rf = new RectangleF(rect.X, rect.Y, rect.Width - 0.5f, rect.Height - 0.5f);
+            float r = S(7);
+
+            if (selected)
+            {
+                using (GraphicsPath segPath = GfxUtil.CreateRoundedRect(rf, r))
+                using (var fillBrush = new SolidBrush(hovered ? Theme.GoldHover : Theme.Gold))
+                {
+                    g.FillPath(fillBrush, segPath);
+                }
+            }
+            else if (hovered)
+            {
+                using (GraphicsPath segPath = GfxUtil.CreateRoundedRect(rf, r))
+                using (var hoverBrush = new SolidBrush(Theme.TileHover))
+                {
+                    g.FillPath(hoverBrush, segPath);
+                }
+            }
+
+            Color textColor = selected ? Theme.GoldInk : (hovered ? Theme.TextPrimary : Theme.TextMuted);
+            TextRenderer.DrawText(
+                g,
+                label,
+                Font,
+                rect,
+                textColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
     internal static class Program
     {
-        private const string SetupDir = @"C:\Games\MvC2";
-        private const string SetupExeName = "MvC2-Setup.exe";
-        private const string InstallDir = @"C:\Games\MvC2\Arcade-Native";
-        private const string ReleaseUrl = "https://github.com/gibletto/mvc2-naomi-dc/releases/download/1.1.4/mvc2-windows-1.1.4.zip";
-        private const string EmbeddedRomResourceName = "mvsc2_rom.zip";
-        private const string ShortcutName = "Marvel vs Capcom 2.lnk";
-        private const string MultiplayerShortcutName = "Marvel vs Capcom 2 - Multiplayer.lnk";
+        internal const string GameVersion = "v1.1.4";
+        internal const string SetupDir = @"C:\Games\MvC2";
+        internal const string SetupExeName = "MvC2-Setup.exe";
+        internal const string InstallDir = @"C:\Games\MvC2\Arcade-Native";
+        internal const string ReleaseUrl = "https://github.com/gibletto/mvc2-naomi-dc/releases/download/1.1.4/mvc2-windows-1.1.4.zip";
+        internal const string EmbeddedRomResourceName = "mvsc2_rom.zip";
+        internal const string ShortcutName = "Marvel vs Capcom 2.lnk";
+        internal const string MultiplayerShortcutName = "Marvel vs Capcom 2 - Multiplayer.lnk";
+        internal const string LauncherIniName = "launcher.ini";
+        internal const string InputModeSdl3 = "sdl3";
+        internal const string InputModeXInput = "xinput";
 
-        private const string HostHintMessage =
-            "Your game code appears on screen. Press Ctrl+C in the game to copy it and send it to your friend.";
-        private const string LobbyHintMessage =
-            "In the game press F1, then Tab to NETPLAY, choose Play online. First time it asks you to sign in by scanning a QR code or opening a web address.";
+        internal const string HostHintMessage =
+            "Your game code appears on screen — press Ctrl+C in game to copy it and send it to your friend.";
+        internal const string LobbyHintMessage =
+            "In game press F1 then Tab -> NETPLAY -> Play online. First time sign in by QR code or web address.";
 
         private static readonly Regex HostCodeRegex = new Regex(
             @"^\d{5,8}-[A-Za-z0-9]{5,8}-[A-Za-z0-9]{5,8}$",
@@ -41,7 +1047,7 @@ namespace MvC2Setup
             @"^\[[0-9A-Fa-f:]+\]:(\d{1,5})$",
             RegexOptions.Compiled);
 
-        private static readonly KeyValuePair<string, string>[] ConfigSettings = new KeyValuePair<string, string>[]
+        internal static readonly KeyValuePair<string, string>[] ConfigSettings = new KeyValuePair<string, string>[]
         {
             // Display settings (PLAYING.md / mvc2.cfg)
             new KeyValuePair<string, string>("fullscreen", "desktop"),
@@ -52,6 +1058,7 @@ namespace MvC2Setup
 
             // Netplay readiness (PLAYING.md / mvc2.cfg)
             // Built-in "Play online" lobby + relay needs no net_host/net_join/net_relay key.
+            // Intentionally leaves 'unlock' commented for the Secret Factor points grind.
             new KeyValuePair<string, string>("net_mode", "rollback"),
             new KeyValuePair<string, string>("net_delay", "auto"),
             new KeyValuePair<string, string>("net_prediction", "8"),
@@ -59,6 +1066,15 @@ namespace MvC2Setup
             new KeyValuePair<string, string>("net_open", "off"),
             new KeyValuePair<string, string>("net_stats", "all")
         };
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         internal enum PlayMode
         {
@@ -76,6 +1092,8 @@ namespace MvC2Setup
             public bool NoLaunch;
             public bool Multiplayer;
             public string ModeSpec;
+            public string PageOverride;
+            public bool PrintEnv;
         }
 
         internal sealed class LaunchPlan
@@ -86,9 +1104,19 @@ namespace MvC2Setup
             public string HintMessage;
         }
 
+        internal sealed class SetupProgressInfo
+        {
+            public int StepIndex; // 0..3
+            public int Percent;
+            public string Title;
+            public string Detail;
+            public bool Marquee;
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
+            EnableDpiAwareness();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -124,75 +1152,103 @@ namespace MvC2Setup
             }
             catch
             {
-                // Ignore if OS enforces defaults
             }
 
             string mvc2Exe = Path.Combine(InstallDir, "mvc2.exe");
-            bool runInstaller = !options.Multiplayer || !File.Exists(mvc2Exe);
 
-            if (runInstaller)
+            // Headless diagnostic: print controller input mode & env overrides
+            if (options.PrintEnv)
             {
-                using (var form = new SetupForm(options.RomPath, options.NoLaunch))
-                {
-                    Application.Run(form);
-                    if (form.ExitCode != 0)
-                    {
-                        return form.ExitCode;
-                    }
-                }
-            }
-
-            if (!File.Exists(mvc2Exe))
-            {
-                string msg = "Could not find mvc2.exe in:\n" + InstallDir;
-                if (!options.NoLaunch)
-                {
-                    ShowError(msg);
-                }
-                else
-                {
-                    try { Console.Error.WriteLine(msg); } catch { }
-                }
-                return 1;
-            }
-
-            if (options.NoLaunch)
-            {
-                // Automated/headless mode: setup (if needed) and mode validation already succeeded.
+                PrintControllerEnvironment();
                 return 0;
             }
 
-            LaunchPlan plan = cliPlan;
-            if (plan == null)
+            // Headless / automated path: never block on a GUI window
+            if (options.NoLaunch)
             {
-                using (var chooser = new PlayChooserForm())
+                bool runSetup = !options.Multiplayer || !File.Exists(mvc2Exe) || !string.IsNullOrEmpty(options.RomPath);
+                if (runSetup)
                 {
-                    if (chooser.ShowDialog() != DialogResult.OK || chooser.SelectedPlan == null)
+                    int setupRc = RunSetupCore(options.RomPath, true, CancellationToken.None, null, null);
+                    if (setupRc != 0)
                     {
-                        return 0;
+                        return setupRc;
                     }
-                    plan = chooser.SelectedPlan;
                 }
+
+                if (!File.Exists(mvc2Exe))
+                {
+                    try { Console.Error.WriteLine("Could not find mvc2.exe in: " + InstallDir); } catch { }
+                    return 1;
+                }
+
+                return 0;
+            }
+
+            // Direct CLI /mode launch when already installed and no /rom or /page override
+            if (cliPlan != null && string.IsNullOrEmpty(options.RomPath) && string.IsNullOrEmpty(options.PageOverride) && IsInstalledAndRomReady())
+            {
+                try
+                {
+                    LaunchGame(mvc2Exe, InstallDir, cliPlan.Arguments);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    ShowError("Could not launch Marvel vs. Capcom 2.\n\nDetails: " + ex.Message);
+                    return 1;
+                }
+            }
+
+            using (var form = new MainForm(options, cliPlan))
+            {
+                Application.Run(form);
+                return form.ExitCode;
+            }
+        }
+
+        private static void EnableDpiAwareness()
+        {
+            try
+            {
+                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4)))
+                {
+                    return;
+                }
+            }
+            catch
+            {
             }
 
             try
             {
-                if (!string.IsNullOrEmpty(plan.HintMessage))
-                {
-                    MessageBox.Show(
-                        plan.HintMessage,
-                        string.IsNullOrEmpty(plan.HintTitle) ? "Marvel vs. Capcom 2" : plan.HintTitle,
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
-                }
-
-                LaunchGame(mvc2Exe, InstallDir, plan.Arguments);
-                return 0;
+                SetProcessDPIAware();
             }
-            catch (Exception ex)
+            catch
             {
-                ShowError("Could not launch Marvel vs. Capcom 2.\n\nDetails: " + ex.Message);
-                return 1;
+            }
+        }
+
+        internal static void TryEnableDarkTitleBar(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            int useDark = 1;
+            try
+            {
+                // Windows 10 2004+ / Windows 11
+                if (DwmSetWindowAttribute(hwnd, 20, ref useDark, sizeof(int)) != 0)
+                {
+                    // Older Windows 10 1903/1909 fallback
+                    DwmSetWindowAttribute(hwnd, 19, ref useDark, sizeof(int));
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -216,7 +1272,6 @@ namespace MvC2Setup
         private static CliOptions ParseArgs(string[] args)
         {
             var opts = new CliOptions();
-
             if (args == null)
             {
                 return opts;
@@ -289,6 +1344,30 @@ namespace MvC2Setup
                 {
                     opts.ModeSpec = arg.Substring(13);
                 }
+                else if (arg.Equals("/page", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("--page", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("-page", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= args.Length)
+                    {
+                        throw new ArgumentException("Missing value after " + arg + ".");
+                    }
+                    opts.PageOverride = args[++i];
+                }
+                else if (arg.StartsWith("/page=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.PageOverride = arg.Substring(6);
+                }
+                else if (arg.StartsWith("--page=", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.PageOverride = arg.Substring(7);
+                }
+                else if (arg.Equals("/printenv", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("--printenv", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("-printenv", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.PrintEnv = true;
+                }
             }
 
             return opts;
@@ -355,7 +1434,7 @@ namespace MvC2Setup
                     string clean = NormalizeJoinTarget(joinTarget);
                     if (string.IsNullOrEmpty(clean))
                     {
-                        throw new ArgumentException("Please enter your friend's game code or IP:PORT.");
+                        throw new ArgumentException("Please enter your friend's game code or IP:PORT first.");
                     }
                     if (ContainsWhitespaceOrQuote(clean))
                     {
@@ -492,855 +1571,350 @@ namespace MvC2Setup
                 MessageBoxIcon.Error);
         }
 
-        internal sealed class ChoiceButton : Button
+        internal static bool IsGameExeInstalled()
         {
-            private readonly string _title;
-            private readonly string _subtitle;
-            private readonly Color _accentColor;
-            private bool _hovered;
-            private bool _pressed;
+            return File.Exists(Path.Combine(InstallDir, "mvc2.exe"));
+        }
 
-            public ChoiceButton(string title, string subtitle, Color accentColor)
+        internal static bool IsRomPresentQuick()
+        {
+            string romDir = Path.Combine(InstallDir, @"roms\mvsc2");
+            string destZip = Path.Combine(romDir, "mvsc2.zip");
+            if (File.Exists(destZip) && new FileInfo(destZip).Length > 0)
             {
-                _title = title;
-                _subtitle = subtitle;
-                _accentColor = accentColor;
-
-                Text = title;
-                AccessibleName = title;
-                AccessibleDescription = subtitle;
-                FlatStyle = FlatStyle.Flat;
-                FlatAppearance.BorderSize = 0;
-                Cursor = Cursors.Hand;
-                TabStop = true;
-                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+                return true;
             }
-
-            protected override void OnMouseEnter(EventArgs e)
+            string unpackedBin = Path.Combine(romDir, "mvsc2.bin");
+            if (!HasEmbeddedRom() && File.Exists(unpackedBin) && new FileInfo(unpackedBin).Length > 0)
             {
-                _hovered = true;
-                Invalidate();
-                base.OnMouseEnter(e);
+                return true;
             }
+            return false;
+        }
 
-            protected override void OnMouseLeave(EventArgs e)
+        internal static bool IsInstalledAndRomReady()
+        {
+            return IsGameExeInstalled() && IsRomPresentQuick();
+        }
+
+        internal static int RunSetupCore(
+            string cliRomPath,
+            bool noLaunch,
+            CancellationToken cancelToken,
+            Action<SetupProgressInfo> onProgress,
+            Func<string> promptRomOnUi)
+        {
+            try
             {
-                _hovered = false;
-                _pressed = false;
-                Invalidate();
-                base.OnMouseLeave(e);
+                Report(onProgress, 0, 8, "Checking game files...", InstallDir, false);
+                cancelToken.ThrowIfCancellationRequested();
+                EnsureGameBuild(cancelToken, onProgress);
+
+                cancelToken.ThrowIfCancellationRequested();
+                Report(
+                    onProgress,
+                    1,
+                    38,
+                    HasEmbeddedRom() ? "Unpacking included ROM..." : "Checking for mvsc2.zip arcade ROM...",
+                    Path.Combine(InstallDir, @"roms\mvsc2"),
+                    false);
+
+                bool romReady = EnsureRomInstalled(cliRomPath, noLaunch, cancelToken, onProgress, promptRomOnUi);
+                if (!romReady)
+                {
+                    return 2;
+                }
+
+                cancelToken.ThrowIfCancellationRequested();
+                Report(onProgress, 2, 74, "Applying display and rollback netplay settings...", Path.Combine(InstallDir, "mvc2.cfg"), false);
+                UpdateConfig(Path.Combine(InstallDir, "mvc2.cfg"), ConfigSettings);
+
+                cancelToken.ThrowIfCancellationRequested();
+                Report(onProgress, 3, 90, "Creating Desktop shortcuts...", ShortcutName, false);
+                EnsureDesktopShortcuts();
+
+                Report(onProgress, 4, 100, "Setup complete.", "Ready to play.", false);
+                return 0;
             }
-
-            protected override void OnMouseDown(MouseEventArgs mevent)
+            catch (OperationCanceledException)
             {
-                if (mevent.Button == MouseButtons.Left)
-                {
-                    _pressed = true;
-                    Invalidate();
-                }
-                base.OnMouseDown(mevent);
+                return 3;
             }
-
-            protected override void OnMouseUp(MouseEventArgs mevent)
+            catch (Exception ex)
             {
-                _pressed = false;
-                Invalidate();
-                base.OnMouseUp(mevent);
-            }
-
-            protected override void OnPaint(PaintEventArgs pevent)
-            {
-                Graphics g = pevent.Graphics;
-                Rectangle bounds = ClientRectangle;
-
-                Color bg = Color.FromArgb(250, 251, 253);
-                Color border = Color.FromArgb(214, 220, 230);
-                if (_pressed)
+                if (noLaunch)
                 {
-                    bg = Color.FromArgb(228, 238, 252);
-                    border = _accentColor;
+                    try { Console.Error.WriteLine(ex.Message); } catch { }
+                    return 1;
                 }
-                else if (_hovered || Focused)
-                {
-                    bg = Color.FromArgb(239, 245, 254);
-                    border = _accentColor;
-                }
-
-                using (var bgBrush = new SolidBrush(bg))
-                {
-                    g.FillRectangle(bgBrush, bounds);
-                }
-
-                // Left accent bar
-                using (var accentBrush = new SolidBrush(_accentColor))
-                {
-                    g.FillRectangle(accentBrush, new Rectangle(0, 0, 6, bounds.Height));
-                }
-
-                using (var borderPen = new Pen(border, 1))
-                {
-                    g.DrawRectangle(borderPen, new Rectangle(0, 0, bounds.Width - 1, bounds.Height - 1));
-                }
-
-                int textLeft = 18;
-                int textWidth = Math.Max(40, bounds.Width - textLeft - 14);
-
-                using (var titleFont = new Font("Segoe UI", 11.0f, FontStyle.Bold))
-                using (var subFont = new Font("Segoe UI", 8.75f, FontStyle.Regular))
-                {
-                    Rectangle titleRect = new Rectangle(textLeft, 8, textWidth, 22);
-                    Rectangle subRect = new Rectangle(textLeft, 31, textWidth, 18);
-
-                    TextRenderer.DrawText(
-                        g,
-                        _title,
-                        titleFont,
-                        titleRect,
-                        Color.FromArgb(24, 30, 42),
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-                    TextRenderer.DrawText(
-                        g,
-                        _subtitle,
-                        subFont,
-                        subRect,
-                        Color.FromArgb(92, 102, 118),
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                }
-
-                if (Focused && ShowFocusCues)
-                {
-                    Rectangle focusRect = new Rectangle(8, 3, bounds.Width - 12, bounds.Height - 6);
-                    ControlPaint.DrawFocusRectangle(g, focusRect);
-                }
+                throw;
             }
         }
 
-        internal sealed class PlayChooserForm : Form
+        internal static void EnsureDesktopShortcuts()
         {
-            public LaunchPlan SelectedPlan { get; private set; }
+            string mvc2Exe = Path.Combine(InstallDir, "mvc2.exe");
+            CreateDesktopShortcut(
+                mvc2Exe,
+                string.Empty,
+                InstallDir,
+                ShortcutName,
+                mvc2Exe + ",0",
+                "Marvel vs. Capcom 2 (Arcade Native)");
 
-            public PlayChooserForm()
-            {
-                Text = "Marvel vs. Capcom 2";
-                FormBorderStyle = FormBorderStyle.FixedDialog;
-                MaximizeBox = false;
-                MinimizeBox = false;
-                StartPosition = FormStartPosition.CenterScreen;
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-                BackColor = Color.White;
-                ClientSize = new Size(476, 444);
-
-                var headingLabel = new Label
-                {
-                    Text = "How do you want to play?",
-                    Font = new Font("Segoe UI", 15.0f, FontStyle.Bold),
-                    ForeColor = Color.FromArgb(20, 26, 38),
-                    Location = new Point(22, 18),
-                    Size = new Size(432, 30)
-                };
-
-                var subLabel = new Label
-                {
-                    Text = "Pick an option below to start Marvel vs. Capcom 2.",
-                    Font = new Font("Segoe UI", 9.5f, FontStyle.Regular),
-                    ForeColor = Color.FromArgb(95, 105, 120),
-                    Location = new Point(22, 50),
-                    Size = new Size(432, 20)
-                };
-
-                string clipCode = TryGetJoinTargetFromClipboard();
-                string joinSubtitle = string.IsNullOrEmpty(clipCode)
-                    ? "Type or paste a friend's game code or IP address"
-                    : "Game code found on clipboard (" + clipCode + ") — click to join";
-
-                int y = 82;
-                int btnW = 432;
-                int btnH = 56;
-                int gap = 10;
-
-                var btnSingle = new ChoiceButton(
-                    "Single player",
-                    "Play on this PC by yourself or with local controllers",
-                    Color.FromArgb(37, 99, 235))
-                {
-                    Location = new Point(22, y),
-                    Size = new Size(btnW, btnH)
-                };
-                btnSingle.Click += (s, e) => ChooseAndClose(BuildLaunchPlan(PlayMode.Single, null));
-                y += btnH + gap;
-
-                var btnHost = new ChoiceButton(
-                    "Host a game (online / LAN)",
-                    "Start a match and get a code to share with your friend",
-                    Color.FromArgb(16, 145, 92))
-                {
-                    Location = new Point(22, y),
-                    Size = new Size(btnW, btnH)
-                };
-                btnHost.Click += (s, e) => ChooseAndClose(BuildLaunchPlan(PlayMode.Host, null));
-                y += btnH + gap;
-
-                var btnJoinCode = new ChoiceButton(
-                    "Join with a code",
-                    joinSubtitle,
-                    Color.FromArgb(217, 119, 6))
-                {
-                    Location = new Point(22, y),
-                    Size = new Size(btnW, btnH)
-                };
-                btnJoinCode.Click += OnJoinWithCodeClick;
-                y += btnH + gap;
-
-                var btnLan = new ChoiceButton(
-                    "Join on this network (LAN)",
-                    "Join a friend who is hosting on the same Wi-Fi or home network",
-                    Color.FromArgb(14, 116, 144))
-                {
-                    Location = new Point(22, y),
-                    Size = new Size(btnW, btnH)
-                };
-                btnLan.Click += (s, e) => ChooseAndClose(BuildLaunchPlan(PlayMode.Lan, null));
-                y += btnH + gap;
-
-                var btnLobby = new ChoiceButton(
-                    "Online lobby (everyone)",
-                    "Meet and challenge other players online in the built-in lobby",
-                    Color.FromArgb(124, 58, 237))
-                {
-                    Location = new Point(22, y),
-                    Size = new Size(btnW, btnH)
-                };
-                btnLobby.Click += (s, e) => ChooseAndClose(BuildLaunchPlan(PlayMode.Lobby, null));
-
-                var btnClose = new Button
-                {
-                    Text = "Cancel",
-                    DialogResult = DialogResult.Cancel,
-                    Location = new Point(358, 404),
-                    Size = new Size(96, 30)
-                };
-
-                CancelButton = btnClose;
-
-                Controls.Add(headingLabel);
-                Controls.Add(subLabel);
-                Controls.Add(btnSingle);
-                Controls.Add(btnHost);
-                Controls.Add(btnJoinCode);
-                Controls.Add(btnLan);
-                Controls.Add(btnLobby);
-                Controls.Add(btnClose);
-            }
-
-            private void ChooseAndClose(LaunchPlan plan)
-            {
-                SelectedPlan = plan;
-                DialogResult = DialogResult.OK;
-                Close();
-            }
-
-            private void OnJoinWithCodeClick(object sender, EventArgs e)
-            {
-                string detected = TryGetJoinTargetFromClipboard();
-                using (var dlg = new JoinCodeDialog(detected))
-                {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
-                    {
-                        ChooseAndClose(BuildLaunchPlan(PlayMode.JoinCode, dlg.JoinCode));
-                    }
-                }
-            }
+            string setupExeTarget = EnsureSetupExeTarget();
+            CreateDesktopShortcut(
+                setupExeTarget,
+                "/multiplayer",
+                SetupDir,
+                MultiplayerShortcutName,
+                mvc2Exe + ",0",
+                "Marvel vs. Capcom 2 - Multiplayer & Quick Launch");
         }
 
-        internal sealed class JoinCodeDialog : Form
+        private static void Report(
+            Action<SetupProgressInfo> onProgress,
+            int stepIndex,
+            int percent,
+            string title,
+            string detail,
+            bool marquee)
         {
-            private readonly TextBox _codeBox;
-            private readonly Label _feedbackLabel;
-
-            public string JoinCode { get; private set; }
-
-            public JoinCodeDialog(string prefilledCode)
+            if (onProgress != null)
             {
-                Text = "Join with a code";
-                FormBorderStyle = FormBorderStyle.FixedDialog;
-                MaximizeBox = false;
-                MinimizeBox = false;
-                StartPosition = FormStartPosition.CenterParent;
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-                BackColor = Color.White;
-                ClientSize = new Size(440, 200);
-
-                var titleLabel = new Label
+                onProgress(new SetupProgressInfo
                 {
-                    Text = "Enter your friend's game code",
-                    Font = new Font("Segoe UI", 12.0f, FontStyle.Bold),
-                    ForeColor = Color.FromArgb(20, 26, 38),
-                    Location = new Point(20, 16),
-                    Size = new Size(400, 26)
-                };
-
-                var exampleLabel = new Label
-                {
-                    Text = "Example: 600010-302N4H-MASW94 or 192.168.1.10:7000",
-                    ForeColor = Color.FromArgb(95, 105, 120),
-                    Font = new Font("Segoe UI", 8.75f, FontStyle.Regular),
-                    Location = new Point(20, 44),
-                    Size = new Size(400, 20)
-                };
-
-                _codeBox = new TextBox
-                {
-                    Font = new Font("Consolas", 12.0f, FontStyle.Regular),
-                    Location = new Point(20, 72),
-                    Size = new Size(318, 28)
-                };
-
-                var pasteBtn = new Button
-                {
-                    Text = "Paste",
-                    Location = new Point(346, 71),
-                    Size = new Size(74, 30)
-                };
-                pasteBtn.Click += (s, e) =>
-                {
-                    try
-                    {
-                        if (Clipboard.ContainsText())
-                        {
-                            string pasted = NormalizeJoinTarget(Clipboard.GetText());
-                            if (!string.IsNullOrEmpty(pasted))
-                            {
-                                _codeBox.Text = pasted;
-                                _codeBox.SelectionStart = _codeBox.Text.Length;
-                                _feedbackLabel.ForeColor = Color.FromArgb(22, 128, 72);
-                                _feedbackLabel.Text = "Pasted from clipboard.";
-                            }
-                        }
-                    }
-                    catch
-                    {
-                    }
-                };
-
-                _feedbackLabel = new Label
-                {
-                    Text = string.Empty,
-                    Font = new Font("Segoe UI", 8.75f, FontStyle.Regular),
-                    ForeColor = Color.FromArgb(22, 128, 72),
-                    Location = new Point(20, 108),
-                    Size = new Size(400, 22),
-                    AutoEllipsis = true
-                };
-
-                if (!string.IsNullOrEmpty(prefilledCode))
-                {
-                    _codeBox.Text = prefilledCode;
-                    _feedbackLabel.Text = "Filled from your clipboard — click Continue to join.";
-                }
-
-                var backBtn = new Button
-                {
-                    Text = "Back",
-                    DialogResult = DialogResult.Cancel,
-                    Location = new Point(220, 152),
-                    Size = new Size(94, 32)
-                };
-
-                var continueBtn = new Button
-                {
-                    Text = "Continue",
-                    Location = new Point(322, 152),
-                    Size = new Size(98, 32),
-                    BackColor = Color.FromArgb(37, 99, 235),
-                    ForeColor = Color.White,
-                    FlatStyle = FlatStyle.Flat
-                };
-                continueBtn.FlatAppearance.BorderSize = 0;
-                continueBtn.Click += OnContinueClick;
-
-                AcceptButton = continueBtn;
-                CancelButton = backBtn;
-
-                Controls.Add(titleLabel);
-                Controls.Add(exampleLabel);
-                Controls.Add(_codeBox);
-                Controls.Add(pasteBtn);
-                Controls.Add(_feedbackLabel);
-                Controls.Add(backBtn);
-                Controls.Add(continueBtn);
-            }
-
-            protected override void OnShown(EventArgs e)
-            {
-                base.OnShown(e);
-                _codeBox.Focus();
-                _codeBox.SelectAll();
-            }
-
-            private void OnContinueClick(object sender, EventArgs e)
-            {
-                string clean = NormalizeJoinTarget(_codeBox.Text);
-                if (string.IsNullOrEmpty(clean))
-                {
-                    _feedbackLabel.ForeColor = Color.FromArgb(185, 28, 28);
-                    _feedbackLabel.Text = "Please paste or type your friend's code first.";
-                    _codeBox.Focus();
-                    return;
-                }
-
-                if (ContainsWhitespaceOrQuote(clean))
-                {
-                    _feedbackLabel.ForeColor = Color.FromArgb(185, 28, 28);
-                    _feedbackLabel.Text = "Remove spaces or quotes from the code and try again.";
-                    _codeBox.Focus();
-                    return;
-                }
-
-                JoinCode = clean;
-                DialogResult = DialogResult.OK;
-                Close();
-            }
-        }
-
-        internal sealed class SetupForm : Form
-        {
-            private readonly string _cliRomPath;
-            private readonly bool _noLaunch;
-            private readonly Label _titleLabel;
-            private readonly Label _statusLabel;
-            private readonly Label _detailLabel;
-            private readonly ProgressBar _progressBar;
-            private bool _started;
-
-            public int ExitCode { get; private set; }
-
-            public SetupForm(string cliRomPath, bool noLaunch)
-            {
-                _cliRomPath = cliRomPath;
-                _noLaunch = noLaunch;
-                ExitCode = 0;
-
-                Text = "Marvel vs. Capcom 2 Setup";
-                FormBorderStyle = FormBorderStyle.FixedDialog;
-                MaximizeBox = false;
-                MinimizeBox = false;
-                StartPosition = FormStartPosition.CenterScreen;
-                ClientSize = new Size(440, 145);
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-                BackColor = SystemColors.Window;
-
-                _titleLabel = new Label
-                {
-                    Text = "Setting up Marvel vs. Capcom 2...",
-                    Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
-                    Location = new Point(20, 16),
-                    Size = new Size(400, 26),
-                    AutoEllipsis = true
-                };
-
-                _statusLabel = new Label
-                {
-                    Text = "Starting setup...",
-                    Location = new Point(20, 48),
-                    Size = new Size(400, 22),
-                    AutoEllipsis = true
-                };
-
-                _progressBar = new ProgressBar
-                {
-                    Location = new Point(20, 76),
-                    Size = new Size(400, 22),
-                    Minimum = 0,
-                    Maximum = 100,
-                    Value = 5,
-                    Style = ProgressBarStyle.Continuous
-                };
-
-                _detailLabel = new Label
-                {
-                    Text = InstallDir,
-                    ForeColor = SystemColors.GrayText,
-                    Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
-                    Location = new Point(20, 106),
-                    Size = new Size(400, 22),
-                    AutoEllipsis = true
-                };
-
-                Controls.Add(_titleLabel);
-                Controls.Add(_statusLabel);
-                Controls.Add(_progressBar);
-                Controls.Add(_detailLabel);
-            }
-
-            protected override void OnShown(EventArgs e)
-            {
-                base.OnShown(e);
-                if (_started)
-                {
-                    return;
-                }
-                _started = true;
-
-                Thread worker = new Thread(RunSetup);
-                worker.IsBackground = true;
-                worker.Start();
-            }
-
-            private void UpdateUi(string status, string detail, int progress, bool marquee)
-            {
-                if (IsDisposed || !IsHandleCreated)
-                {
-                    return;
-                }
-
-                try
-                {
-                    Invoke((Action)delegate
-                    {
-                        if (IsDisposed) return;
-                        if (status != null) _statusLabel.Text = status;
-                        if (detail != null) _detailLabel.Text = detail;
-                        if (marquee)
-                        {
-                            _progressBar.Style = ProgressBarStyle.Marquee;
-                        }
-                        else
-                        {
-                            _progressBar.Style = ProgressBarStyle.Continuous;
-                            int clamped = Math.Max(_progressBar.Minimum, Math.Min(_progressBar.Maximum, progress));
-                            _progressBar.Value = clamped;
-                        }
-                    });
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-                catch (InvalidOperationException)
-                {
-                }
-            }
-
-            private string PromptForRomOnUiThread()
-            {
-                string selected = null;
-                Invoke((Action)delegate
-                {
-                    using (var dlg = new OpenFileDialog())
-                    {
-                        dlg.Title = "Select your Marvel vs Capcom 2 arcade ROM (mvsc2.zip)";
-                        dlg.Filter = "ZIP Archive (*.zip)|*.zip|All Files (*.*)|*.*";
-                        dlg.FileName = "mvsc2.zip";
-                        dlg.CheckFileExists = true;
-                        dlg.Multiselect = false;
-                        dlg.RestoreDirectory = true;
-
-                        if (dlg.ShowDialog(this) == DialogResult.OK)
-                        {
-                            selected = dlg.FileName;
-                        }
-                    }
-                });
-                return selected;
-            }
-
-            private void ShowErrorOnUiThread(string message)
-            {
-                if (_noLaunch)
-                {
-                    try { Console.Error.WriteLine(message); } catch { }
-                    return;
-                }
-
-                if (IsDisposed || !IsHandleCreated)
-                {
-                    ShowError(message);
-                    return;
-                }
-
-                Invoke((Action)delegate
-                {
-                    MessageBox.Show(
-                        this,
-                        message,
-                        "Marvel vs. Capcom 2 Setup",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                    StepIndex = stepIndex,
+                    Percent = percent,
+                    Title = title,
+                    Detail = detail,
+                    Marquee = marquee
                 });
             }
+        }
 
-            private void CloseOnUiThread()
+        private static void EnsureGameBuild(CancellationToken cancelToken, Action<SetupProgressInfo> onProgress)
+        {
+            string mvc2Exe = Path.Combine(InstallDir, "mvc2.exe");
+            if (File.Exists(mvc2Exe))
             {
-                if (IsDisposed || !IsHandleCreated)
-                {
-                    return;
-                }
-
-                try
-                {
-                    Invoke((Action)delegate
-                    {
-                        if (!IsDisposed)
-                        {
-                            Close();
-                        }
-                    });
-                }
-                catch
-                {
-                }
+                Directory.CreateDirectory(Path.Combine(InstallDir, @"roms\mvsc2"));
+                return;
             }
 
-            private void RunSetup()
+            Directory.CreateDirectory(InstallDir);
+
+            string tempRoot = Path.Combine(Path.GetTempPath(), "mvc2-setup-" + Guid.NewGuid().ToString("N"));
+            string tempZip = Path.Combine(tempRoot, "mvc2-windows-1.1.4.zip");
+            string tempExtract = Path.Combine(tempRoot, "extract");
+
+            try
             {
-                try
-                {
-                    // Step 1: Ensure game build is present
-                    UpdateUi("Checking game files...", InstallDir, 10, false);
-                    EnsureGameBuild();
+                Directory.CreateDirectory(tempRoot);
+                Report(onProgress, 0, 12, "Downloading Marvel vs. Capcom 2 build (1.1.4)...", "Connecting to GitHub...", false);
 
-                    // Step 2: Ensure mvsc2.zip arcade ROM is installed
-                    UpdateUi(
-                        HasEmbeddedRom() ? "Unpacking included ROM..." : "Checking for mvsc2.zip arcade ROM...",
-                        Path.Combine(InstallDir, @"roms\mvsc2"),
-                        35,
-                        false);
-                    bool romReady = EnsureRomInstalled();
-                    if (!romReady)
+                using (var client = new WebClient())
+                {
+                    client.Headers.Add(HttpRequestHeader.UserAgent, "MvC2-Setup/1.1.4");
+                    var done = new ManualResetEventSlim(false);
+                    var sw = Stopwatch.StartNew();
+                    Exception downloadError = null;
+                    bool cancelled = false;
+
+                    using (cancelToken.Register(delegate
                     {
-                        ExitCode = 2;
-                        CloseOnUiThread();
-                        return;
-                    }
-
-                    // Step 3: Update mvc2.cfg safely
-                    UpdateUi("Applying display and online settings...", Path.Combine(InstallDir, "mvc2.cfg"), 65, false);
-                    UpdateConfig(Path.Combine(InstallDir, "mvc2.cfg"), ConfigSettings);
-
-                    // Step 4: Create/update Desktop shortcuts (direct play + multiplayer chooser)
-                    UpdateUi("Creating Desktop shortcuts...", ShortcutName, 85, false);
-                    string mvc2Exe = Path.Combine(InstallDir, "mvc2.exe");
-                    CreateDesktopShortcut(
-                        mvc2Exe,
-                        string.Empty,
-                        InstallDir,
-                        ShortcutName,
-                        mvc2Exe + ",0",
-                        "Marvel vs. Capcom 2 (Arcade Native)");
-
-                    string setupExeTarget = EnsureSetupExeTarget();
-                    CreateDesktopShortcut(
-                        setupExeTarget,
-                        "/multiplayer",
-                        SetupDir,
-                        MultiplayerShortcutName,
-                        mvc2Exe + ",0",
-                        "Marvel vs. Capcom 2 - Multiplayer & Quick Launch");
-
-                    UpdateUi("Setup complete.", "Ready to play.", 100, false);
-                    ExitCode = 0;
-                    CloseOnUiThread();
-                }
-                catch (Exception ex)
-                {
-                    ExitCode = 1;
-                    ShowErrorOnUiThread(ex.Message);
-                    CloseOnUiThread();
-                }
-            }
-
-            private void EnsureGameBuild()
-            {
-                string mvc2Exe = Path.Combine(InstallDir, "mvc2.exe");
-                if (File.Exists(mvc2Exe))
-                {
-                    Directory.CreateDirectory(Path.Combine(InstallDir, @"roms\mvsc2"));
-                    return;
-                }
-
-                Directory.CreateDirectory(InstallDir);
-
-                string tempRoot = Path.Combine(Path.GetTempPath(), "mvc2-setup-" + Guid.NewGuid().ToString("N"));
-                string tempZip = Path.Combine(tempRoot, "mvc2-windows-1.1.4.zip");
-                string tempExtract = Path.Combine(tempRoot, "extract");
-
-                try
-                {
-                    Directory.CreateDirectory(tempRoot);
-                    UpdateUi("Downloading Marvel vs. Capcom 2 build (1.1.4)...", ReleaseUrl, 15, false);
-
-                    using (var client = new WebClient())
+                        try { client.CancelAsync(); } catch { }
+                    }))
                     {
-                        client.Headers.Add(HttpRequestHeader.UserAgent, "MvC2-Setup/1.1.4");
-                        var done = new ManualResetEventSlim(false);
-                        Exception downloadError = null;
-
-                        client.DownloadProgressChanged += (s, ev) =>
+                        client.DownloadProgressChanged += delegate(object s, DownloadProgressChangedEventArgs ev)
                         {
-                            int pct = 15 + (int)(ev.ProgressPercentage * 0.15);
+                            int pct = 12 + (int)(ev.ProgressPercentage * 0.20);
+                            double elapsedSec = Math.Max(0.15, sw.Elapsed.TotalSeconds);
+                            double speedMb = (ev.BytesReceived / 1048576.0) / elapsedSec;
                             string detail = ev.TotalBytesToReceive > 0
-                                ? string.Format("{0:0.0} MB / {1:0.0} MB", ev.BytesReceived / 1048576.0, ev.TotalBytesToReceive / 1048576.0)
-                                : string.Format("{0:0.0} MB downloaded", ev.BytesReceived / 1048576.0);
-                            UpdateUi("Downloading Marvel vs. Capcom 2 build (1.1.4)...", detail, pct, false);
+                                ? string.Format("{0:0.0} MB / {1:0.0} MB  ·  {2:0.1} MB/s",
+                                    ev.BytesReceived / 1048576.0,
+                                    ev.TotalBytesToReceive / 1048576.0,
+                                    speedMb)
+                                : string.Format("{0:0.0} MB downloaded  ·  {1:0.1} MB/s",
+                                    ev.BytesReceived / 1048576.0,
+                                    speedMb);
+                            Report(onProgress, 0, pct, "Downloading Marvel vs. Capcom 2 build (1.1.4)...", detail, false);
                         };
 
-                        client.DownloadFileCompleted += (s, ev) =>
+                        client.DownloadFileCompleted += delegate(object s, System.ComponentModel.AsyncCompletedEventArgs ev)
                         {
-                            if (ev.Error != null)
+                            if (ev.Cancelled)
+                            {
+                                cancelled = true;
+                            }
+                            else if (ev.Error != null)
                             {
                                 downloadError = ev.Error;
-                            }
-                            else if (ev.Cancelled)
-                            {
-                                downloadError = new OperationCanceledException("Download was cancelled.");
                             }
                             done.Set();
                         };
 
                         client.DownloadFileAsync(new Uri(ReleaseUrl), tempZip);
                         done.Wait();
-
-                        if (downloadError != null)
-                        {
-                            throw new IOException(
-                                "Could not download the game build from GitHub.\n\nDetails: " + downloadError.Message,
-                                downloadError);
-                        }
                     }
 
-                    UpdateUi("Extracting game files...", InstallDir, 30, true);
-                    ZipFile.ExtractToDirectory(tempZip, tempExtract);
-
-                    string sourceDir = tempExtract;
-                    string[] topDirs = Directory.GetDirectories(tempExtract);
-                    string[] topFiles = Directory.GetFiles(tempExtract);
-                    if (topFiles.Length == 0 && topDirs.Length == 1)
+                    if (cancelled || cancelToken.IsCancellationRequested)
                     {
-                        sourceDir = topDirs[0];
+                        throw new OperationCanceledException("Download was cancelled.");
                     }
 
-                    CopyDirectoryMerge(sourceDir, InstallDir);
-                    Directory.CreateDirectory(Path.Combine(InstallDir, @"roms\mvsc2"));
-
-                    if (!File.Exists(mvc2Exe))
+                    if (downloadError != null)
                     {
-                        throw new FileNotFoundException(
-                            "The downloaded release archive did not contain mvc2.exe.",
-                            mvc2Exe);
+                        throw new IOException(
+                            "Could not download the game build from GitHub. Details: " + downloadError.Message,
+                            downloadError);
                     }
                 }
-                finally
+
+                cancelToken.ThrowIfCancellationRequested();
+                Report(onProgress, 0, 34, "Extracting game files...", InstallDir, true);
+                ZipFile.ExtractToDirectory(tempZip, tempExtract);
+
+                string sourceDir = tempExtract;
+                string[] topDirs = Directory.GetDirectories(tempExtract);
+                string[] topFiles = Directory.GetFiles(tempExtract);
+                if (topFiles.Length == 0 && topDirs.Length == 1)
                 {
-                    try
-                    {
-                        if (Directory.Exists(tempRoot))
-                        {
-                            Directory.Delete(tempRoot, true);
-                        }
-                    }
-                    catch
-                    {
-                    }
+                    sourceDir = topDirs[0];
+                }
+
+                CopyDirectoryMerge(sourceDir, InstallDir);
+                Directory.CreateDirectory(Path.Combine(InstallDir, @"roms\mvsc2"));
+
+                if (!File.Exists(mvc2Exe))
+                {
+                    throw new FileNotFoundException(
+                        "The downloaded release archive did not contain mvc2.exe.",
+                        mvc2Exe);
                 }
             }
-
-            private bool EnsureRomInstalled()
+            finally
             {
-                string romDir = Path.Combine(InstallDir, @"roms\mvsc2");
-                string destZip = Path.Combine(romDir, "mvsc2.zip");
-                string unpackedBin = Path.Combine(romDir, "mvsc2.bin");
-                Directory.CreateDirectory(romDir);
-
-                string sourceZip = null;
-
-                if (!string.IsNullOrWhiteSpace(_cliRomPath))
+                try
                 {
-                    sourceZip = Path.GetFullPath(_cliRomPath);
-                    if (!File.Exists(sourceZip))
+                    if (Directory.Exists(tempRoot))
                     {
-                        throw new FileNotFoundException(
-                            "The ROM file specified with /rom was not found:\n" + sourceZip,
-                            sourceZip);
+                        Directory.Delete(tempRoot, true);
                     }
                 }
-                else
+                catch
                 {
-                    // Already installed in destination?
-                    if (File.Exists(destZip) && IsValidZipFile(destZip))
+                }
+            }
+        }
+
+        private static bool EnsureRomInstalled(
+            string cliRomPath,
+            bool noLaunch,
+            CancellationToken cancelToken,
+            Action<SetupProgressInfo> onProgress,
+            Func<string> promptRomOnUi)
+        {
+            string romDir = Path.Combine(InstallDir, @"roms\mvsc2");
+            string destZip = Path.Combine(romDir, "mvsc2.zip");
+            string unpackedBin = Path.Combine(romDir, "mvsc2.bin");
+            Directory.CreateDirectory(romDir);
+
+            string sourceZip = null;
+
+            if (!string.IsNullOrWhiteSpace(cliRomPath))
+            {
+                sourceZip = Path.GetFullPath(cliRomPath);
+                if (!File.Exists(sourceZip))
+                {
+                    throw new FileNotFoundException(
+                        "The ROM file specified with /rom was not found: " + sourceZip,
+                        sourceZip);
+                }
+            }
+            else
+            {
+                // Already installed in destination? Keep it without re-extracting.
+                if (File.Exists(destZip) && IsValidZipFile(destZip))
+                {
+                    Report(onProgress, 1, 66, "Arcade ROM verified.", destZip, false);
+                    return true;
+                }
+
+                // Check usual local places first
+                sourceZip = FindRomAutomatically();
+
+                if (sourceZip == null)
+                {
+                    // Prepacked default: unpack embedded ROM resource with no dialog
+                    if (HasEmbeddedRom())
+                    {
+                        Report(onProgress, 1, 40, "Unpacking included ROM...", destZip, false);
+                        long lastReported = -1;
+                        var sw = Stopwatch.StartNew();
+                        bool extracted = ExtractEmbeddedRom(destZip, cancelToken, delegate(long written, long total)
+                        {
+                            if (total > 0 && (written == total || written - lastReported >= 4 * 1024 * 1024))
+                            {
+                                lastReported = written;
+                                int pct = 40 + (int)((written * 28L) / total);
+                                double sec = Math.Max(0.1, sw.Elapsed.TotalSeconds);
+                                double speedMb = (written / 1048576.0) / sec;
+                                string detail = string.Format(
+                                    "{0:0.0} MB / {1:0.0} MB  ·  {2:0.0} MB/s",
+                                    written / 1048576.0,
+                                    total / 1048576.0,
+                                    speedMb);
+                                Report(onProgress, 1, pct, "Unpacking included ROM...", detail, false);
+                            }
+                        });
+                        if (extracted)
+                        {
+                            return true;
+                        }
+                    }
+
+                    // Only when no embedded ROM is present, accept an already-unpacked mvsc2.bin
+                    if (File.Exists(unpackedBin) && new FileInfo(unpackedBin).Length > 0)
                     {
                         return true;
                     }
 
-                    // Check usual local places first (next to exe, Desktop, Downloads, Documents, drive:\roms)
-                    sourceZip = FindRomAutomatically();
-
-                    if (sourceZip == null)
+                    if (noLaunch || promptRomOnUi == null)
                     {
-                        // Prepacked default: unpack embedded ROM resource with no dialog
-                        if (HasEmbeddedRom())
+                        if (noLaunch)
                         {
-                            UpdateUi("Unpacking included ROM...", destZip, 38, false);
-                            long lastReported = -1;
-                            bool extracted = ExtractEmbeddedRom(destZip, (written, total) =>
-                            {
-                                if (total > 0 && (written == total || written - lastReported >= 4 * 1024 * 1024))
-                                {
-                                    lastReported = written;
-                                    int pct = 38 + (int)((written * 22L) / total);
-                                    string detail = string.Format(
-                                        "{0:0.0} MB / {1:0.0} MB",
-                                        written / 1048576.0,
-                                        total / 1048576.0);
-                                    UpdateUi("Unpacking included ROM...", detail, pct, false);
-                                }
-                            });
-                            if (extracted)
-                            {
-                                return true;
-                            }
+                            try { Console.Error.WriteLine("No mvsc2.zip ROM found and /nolaunch prevented interactive selection."); } catch { }
                         }
+                        return false;
+                    }
 
-                        // Only when no embedded ROM is present, accept an already-unpacked mvsc2.bin
-                        if (File.Exists(unpackedBin) && new FileInfo(unpackedBin).Length > 0)
-                        {
-                            return true;
-                        }
-
-                        if (_noLaunch)
-                        {
-                            ShowErrorOnUiThread("No mvsc2.zip ROM found and /nolaunch prevented interactive selection.");
-                            return false;
-                        }
-
-                        UpdateUi("Please select your mvsc2.zip ROM file...", "Waiting for file selection", 40, false);
-                        sourceZip = PromptForRomOnUiThread();
-                        if (string.IsNullOrWhiteSpace(sourceZip))
-                        {
-                            ShowErrorOnUiThread(
-                                "No ROM file was selected.\n\n" +
-                                "To play Marvel vs. Capcom 2, place your MAME arcade ROM (mvsc2.zip) in:\n" +
-                                romDir + "\n\n" +
-                                "Then run MvC2-Setup.exe again.");
-                            return false;
-                        }
+                    Report(onProgress, 1, 45, "Select your mvsc2.zip ROM file...", "Waiting for file selection", false);
+                    sourceZip = promptRomOnUi();
+                    if (string.IsNullOrWhiteSpace(sourceZip))
+                    {
+                        throw new InvalidOperationException(
+                            "No ROM file was selected. Place your MAME arcade ROM (mvsc2.zip) in " + romDir + " and try again.");
                     }
                 }
-
-                ValidateRomZip(sourceZip);
-
-                string fullSrc = Path.GetFullPath(sourceZip);
-                string fullDst = Path.GetFullPath(destZip);
-                if (!fullSrc.Equals(fullDst, StringComparison.OrdinalIgnoreCase))
-                {
-                    UpdateUi("Copying arcade ROM (mvsc2.zip)...", fullSrc, 50, false);
-                    File.Copy(fullSrc, fullDst, true);
-                }
-
-                return true;
             }
+
+            cancelToken.ThrowIfCancellationRequested();
+            ValidateRomZip(sourceZip);
+
+            string fullSrc = Path.GetFullPath(sourceZip);
+            string fullDst = Path.GetFullPath(destZip);
+            if (!fullSrc.Equals(fullDst, StringComparison.OrdinalIgnoreCase))
+            {
+                Report(onProgress, 1, 56, "Copying arcade ROM (mvsc2.zip)...", fullSrc, false);
+                File.Copy(fullSrc, fullDst, true);
+            }
+
+            return true;
         }
 
-        private static string EnsureSetupExeTarget()
+        internal static string EnsureSetupExeTarget()
         {
             string canonicalExe = Path.Combine(SetupDir, SetupExeName);
             try
@@ -1363,7 +1937,7 @@ namespace MvC2Setup
             return Application.ExecutablePath;
         }
 
-        private static bool HasEmbeddedRom()
+        internal static bool HasEmbeddedRom()
         {
             try
             {
@@ -1378,12 +1952,12 @@ namespace MvC2Setup
             }
         }
 
-        private static bool ExtractEmbeddedRom(string destPath)
+        internal static bool ExtractEmbeddedRom(string destPath)
         {
-            return ExtractEmbeddedRom(destPath, null);
+            return ExtractEmbeddedRom(destPath, CancellationToken.None, null);
         }
 
-        private static bool ExtractEmbeddedRom(string destPath, Action<long, long> onProgress)
+        internal static bool ExtractEmbeddedRom(string destPath, CancellationToken cancelToken, Action<long, long> onProgress)
         {
             using (Stream resourceStream = Assembly.GetExecutingAssembly().GetManifestResourceStream(EmbeddedRomResourceName))
             {
@@ -1412,6 +1986,7 @@ namespace MvC2Setup
                         int read;
                         while ((read = resourceStream.Read(buffer, 0, buffer.Length)) > 0)
                         {
+                            cancelToken.ThrowIfCancellationRequested();
                             fs.Write(buffer, 0, read);
                             writtenBytes += read;
                             if (onProgress != null)
@@ -1421,6 +1996,7 @@ namespace MvC2Setup
                         }
                     }
 
+                    cancelToken.ThrowIfCancellationRequested();
                     ValidateRomZip(tempPath);
 
                     if (File.Exists(destPath))
@@ -1450,35 +2026,30 @@ namespace MvC2Setup
         {
             var candidates = new List<string>();
 
-            // 1. Next to the exe
             string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
             if (!string.IsNullOrEmpty(exeDir))
             {
                 candidates.Add(Path.Combine(exeDir, "mvsc2.zip"));
             }
 
-            // 2. Desktop
             string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             if (!string.IsNullOrEmpty(desktop))
             {
                 candidates.Add(Path.Combine(desktop, "mvsc2.zip"));
             }
 
-            // 3. Downloads
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (!string.IsNullOrEmpty(userProfile))
             {
                 candidates.Add(Path.Combine(userProfile, @"Downloads\mvsc2.zip"));
             }
 
-            // 4. Documents
             string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             if (!string.IsNullOrEmpty(documents))
             {
                 candidates.Add(Path.Combine(documents, "mvsc2.zip"));
             }
 
-            // 5. Any drive root\roms (and root\roms\mvsc2)
             try
             {
                 foreach (DriveInfo drive in DriveInfo.GetDrives())
@@ -1518,7 +2089,7 @@ namespace MvC2Setup
             return null;
         }
 
-        private static bool IsValidZipFile(string path)
+        internal static bool IsValidZipFile(string path)
         {
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
@@ -1534,8 +2105,8 @@ namespace MvC2Setup
             {
                 using (ZipArchive archive = ZipFile.OpenRead(path))
                 {
-                    int _ = archive.Entries.Count;
-                    return true;
+                    int count = archive.Entries.Count;
+                    return count >= 0;
                 }
             }
             catch
@@ -1544,30 +2115,33 @@ namespace MvC2Setup
             }
         }
 
-        private static void ValidateRomZip(string path)
+        internal static void ValidateRomZip(string path)
         {
             if (!File.Exists(path))
             {
-                throw new FileNotFoundException("The selected ROM file does not exist:\n" + path, path);
+                throw new FileNotFoundException("The selected ROM file does not exist: " + path, path);
             }
 
             if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidDataException(
-                    "The selected file must be a .zip archive (mvsc2.zip):\n" + path);
+                throw new InvalidDataException("The selected file must be a .zip archive (mvsc2.zip): " + path);
             }
 
             try
             {
                 using (ZipArchive archive = ZipFile.OpenRead(path))
                 {
-                    int _ = archive.Entries.Count;
+                    int count = archive.Entries.Count;
+                    if (count < 0)
+                    {
+                        throw new InvalidDataException("Invalid ZIP archive.");
+                    }
                 }
             }
             catch (Exception ex)
             {
                 throw new InvalidDataException(
-                    "The selected file is not a valid ZIP archive:\n" + path + "\n\nDetails: " + ex.Message,
+                    "The selected file is not a valid ZIP archive: " + path + " (" + ex.Message + ")",
                     ex);
             }
         }
@@ -1595,7 +2169,7 @@ namespace MvC2Setup
             }
         }
 
-        private static void UpdateConfig(string cfgPath, KeyValuePair<string, string>[] desiredSettings)
+        internal static void UpdateConfig(string cfgPath, KeyValuePair<string, string>[] desiredSettings)
         {
             var desiredMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var desiredOrder = new List<string>();
@@ -1657,7 +2231,6 @@ namespace MvC2Setup
                             seenDesiredKeys.Add(key);
                             outputLines.Add(key + " = " + targetValue);
                         }
-                        // Drop any duplicate active lines for the same managed key
                         continue;
                     }
                 }
@@ -1677,7 +2250,7 @@ namespace MvC2Setup
             File.WriteAllText(cfgPath, finalContent, new UTF8Encoding(false));
         }
 
-        private static void CreateDesktopShortcut(
+        internal static void CreateDesktopShortcut(
             string targetExe,
             string arguments,
             string workingDir,
@@ -1727,19 +2300,1618 @@ namespace MvC2Setup
             }
         }
 
-        private static void LaunchGame(string exePath, string workingDir, string arguments)
+        internal static string GetLauncherIniWritePath()
+        {
+            try
+            {
+                string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
+                if (!string.IsNullOrEmpty(exeDir) && Directory.Exists(exeDir))
+                {
+                    return Path.Combine(exeDir, LauncherIniName);
+                }
+            }
+            catch
+            {
+            }
+            return Path.Combine(SetupDir, LauncherIniName);
+        }
+
+        internal static string GetLauncherIniReadPath()
+        {
+            string besideExe = GetLauncherIniWritePath();
+            if (File.Exists(besideExe))
+            {
+                return besideExe;
+            }
+            string canonical = Path.Combine(SetupDir, LauncherIniName);
+            if (File.Exists(canonical))
+            {
+                return canonical;
+            }
+            return besideExe;
+        }
+
+        internal static string ReadInputMode()
+        {
+            try
+            {
+                string iniPath = GetLauncherIniReadPath();
+                if (!File.Exists(iniPath))
+                {
+                    return InputModeSdl3;
+                }
+
+                string[] lines = File.ReadAllLines(iniPath, Encoding.UTF8);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";"))
+                    {
+                        continue;
+                    }
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0)
+                    {
+                        continue;
+                    }
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+                    if (key.Equals("input_mode", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (val.Equals(InputModeXInput, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return InputModeXInput;
+                        }
+                        return InputModeSdl3;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return InputModeSdl3;
+        }
+
+        internal static void WriteInputMode(string mode)
+        {
+            string normalized = string.Equals(mode, InputModeXInput, StringComparison.OrdinalIgnoreCase)
+                ? InputModeXInput
+                : InputModeSdl3;
+            string iniPath = GetLauncherIniWritePath();
+            string dir = Path.GetDirectoryName(iniPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            List<string> lines = new List<string>();
+            bool replaced = false;
+            if (File.Exists(iniPath))
+            {
+                string[] existing = File.ReadAllLines(iniPath, Encoding.UTF8);
+                for (int i = 0; i < existing.Length; i++)
+                {
+                    string raw = existing[i];
+                    string trimmed = raw.Trim();
+                    int eq = trimmed.IndexOf('=');
+                    if (eq > 0 && !trimmed.StartsWith("#") && !trimmed.StartsWith(";"))
+                    {
+                        string key = trimmed.Substring(0, eq).Trim();
+                        if (key.Equals("input_mode", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!replaced)
+                            {
+                                lines.Add("input_mode = " + normalized);
+                                replaced = true;
+                            }
+                            continue;
+                        }
+                    }
+                    lines.Add(raw);
+                }
+            }
+
+            if (!replaced)
+            {
+                lines.Add("input_mode = " + normalized);
+            }
+
+            File.WriteAllText(iniPath, string.Join("\r\n", lines.ToArray()) + "\r\n", new UTF8Encoding(false));
+        }
+
+        internal static Dictionary<string, string> GetControllerEnvOverrides(string inputMode)
+        {
+            var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.Equals(inputMode, InputModeXInput, StringComparison.OrdinalIgnoreCase))
+            {
+                env["SDL_JOYSTICK_HIDAPI"] = "0";
+                env["SDL_JOYSTICK_RAWINPUT"] = "0";
+            }
+            else
+            {
+                env["SDL_JOYSTICK_HIDAPI"] = "1";
+            }
+            return env;
+        }
+
+        internal static void PrintControllerEnvironment()
+        {
+            string iniPath = GetLauncherIniReadPath();
+            string mode = ReadInputMode();
+            Dictionary<string, string> env = GetControllerEnvOverrides(mode);
+            Console.WriteLine("ini_path=" + iniPath);
+            Console.WriteLine("ini_exists=" + (File.Exists(iniPath) ? "true" : "false"));
+            Console.WriteLine("input_mode=" + mode);
+            foreach (KeyValuePair<string, string> kv in env)
+            {
+                Console.WriteLine(kv.Key + "=" + kv.Value);
+            }
+        }
+
+        internal static void LaunchGame(string exePath, string workingDir, string arguments)
         {
             var psi = new ProcessStartInfo
             {
                 FileName = exePath,
                 WorkingDirectory = workingDir,
-                UseShellExecute = true
+                UseShellExecute = false
             };
             if (!string.IsNullOrEmpty(arguments))
             {
                 psi.Arguments = arguments;
             }
+
+            string inputMode = ReadInputMode();
+            Dictionary<string, string> overrides = GetControllerEnvOverrides(inputMode);
+            foreach (KeyValuePair<string, string> kv in overrides)
+            {
+                psi.EnvironmentVariables[kv.Key] = kv.Value;
+            }
+
             Process.Start(psi);
+        }
+    }
+
+    internal sealed class MainForm : Form
+    {
+        private const int BaseWidth = 1040;
+        private const int BaseHeight = 720;
+
+        private enum BannerKind
+        {
+            None,
+            Error,
+            Success,
+            Info
+        }
+
+        private readonly Program.CliOptions _options;
+        private readonly Program.LaunchPlan _pendingCliPlan;
+        private readonly float _dpiScale;
+        private readonly float _fontScale;
+        private readonly List<Font> _ownedFonts = new List<Font>();
+
+        // Shared header + inline banner
+        private Panel _headerPanel;
+        private StatusBadge _statusBadge;
+        private RoundButton _repairButton;
+
+        private PanelCard _bannerCard;
+        private Label _bannerText;
+        private RoundButton _bannerDismissBtn;
+        private BannerKind _bannerKind = BannerKind.None;
+
+        // Content container + pages
+        private Panel _contentHost;
+        private Panel _homePage;
+        private Panel _homeInstalledView;
+        private Panel _homeNotInstalledView;
+        private Panel _installPage;
+
+        // Home (installed) controls
+        private RoundedTextInput _joinInput;
+        private Label _joinHintLabel;
+        private RoundButton _playSingleButton;
+        private SegmentedToggle _inputModeToggle;
+        private Label _inputModeDescLabel;
+        private bool _suppressInputToggleWrite;
+
+        // Install page controls
+        private Label _installStepHeading;
+        private Label _installDetailLabel;
+        private Label _installPercentLabel;
+        private GoldProgressBar _installProgressBar;
+        private RoundButton _installCancelButton;
+        private Label[] _stepIcons;
+        private Label[] _stepTexts;
+
+        // Runtime install state
+        private CancellationTokenSource _installCts;
+        private bool _isInstalling;
+        private bool _isPreviewInstall;
+        private bool _initialActionStarted;
+        private string _lastAutoClipboard;
+
+        public int ExitCode { get; private set; }
+
+        public MainForm(Program.CliOptions options, Program.LaunchPlan pendingCliPlan)
+        {
+            _options = options ?? new Program.CliOptions();
+            _pendingCliPlan = pendingCliPlan;
+            ExitCode = 0;
+
+            float rawDpiScale = DetectDpiScale();
+            Rectangle workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+            float maxScaleW = (workArea.Width - 40f) / BaseWidth;
+            float maxScaleH = (workArea.Height - 70f) / BaseHeight;
+            float fittedScale = Math.Min(rawDpiScale, Math.Min(maxScaleW, maxScaleH));
+            _dpiScale = Math.Max(0.8f, fittedScale);
+            _fontScale = _dpiScale / rawDpiScale;
+
+            Text = "Marvel vs. Capcom 2";
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            MinimizeBox = true;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.Bg;
+            ForeColor = Theme.TextPrimary;
+            ClientSize = new Size(S(BaseWidth), S(BaseHeight));
+            Font = MakeFont("Segoe UI", 9.5f, FontStyle.Regular);
+
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+
+            TryApplyAppIcon();
+            BuildHeader();
+            BuildBanner();
+            BuildContentPages();
+            LayoutMainRegions();
+            RefreshHomeState();
+        }
+
+        private float DetectDpiScale()
+        {
+            try
+            {
+                using (Graphics g = CreateGraphics())
+                {
+                    if (g.DpiX > 0f)
+                    {
+                        return g.DpiX / 96.0f;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return 1.0f;
+        }
+
+        private int S(int logicalPx)
+        {
+            return (int)Math.Round(logicalPx * _dpiScale);
+        }
+
+        private Font MakeFont(string family, float pt, FontStyle style)
+        {
+            Font f = new Font(family, Math.Max(6.5f, pt * _fontScale), style, GraphicsUnit.Point);
+            _ownedFonts.Add(f);
+            return f;
+        }
+
+        private void TryApplyAppIcon()
+        {
+            try
+            {
+                string mvc2Exe = Path.Combine(Program.InstallDir, "mvc2.exe");
+                if (File.Exists(mvc2Exe))
+                {
+                    Icon extracted = Icon.ExtractAssociatedIcon(mvc2Exe);
+                    if (extracted != null)
+                    {
+                        Icon = extracted;
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Program.TryEnableDarkTitleBar(Handle);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_installCts != null)
+                {
+                    try { _installCts.Cancel(); } catch { }
+                    _installCts.Dispose();
+                    _installCts = null;
+                }
+                for (int i = 0; i < _ownedFonts.Count; i++)
+                {
+                    try { _ownedFonts[i].Dispose(); } catch { }
+                }
+                _ownedFonts.Clear();
+            }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            try
+            {
+                Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+                int x = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
+                int y = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
+                Location = new Point(x, y);
+            }
+            catch
+            {
+            }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (_initialActionStarted)
+            {
+                return;
+            }
+            _initialActionStarted = true;
+
+            // Optional /page override for visual preview / screenshots
+            if (!string.IsNullOrEmpty(_options.PageOverride))
+            {
+                if (_options.PageOverride.Equals("install", StringComparison.OrdinalIgnoreCase))
+                {
+                    ShowInstallPreview();
+                    return;
+                }
+                if (_options.PageOverride.Equals("home", StringComparison.OrdinalIgnoreCase))
+                {
+                    ShowHomePage();
+                    return;
+                }
+            }
+
+            bool exeExists = Program.IsGameExeInstalled();
+            bool romReady = Program.IsRomPresentQuick();
+
+            // /rom passed: run setup immediately to install specified ROM
+            if (!string.IsNullOrEmpty(_options.RomPath))
+            {
+                StartInstallFlow(false);
+                return;
+            }
+
+            // /multiplayer with missing game -> fall through to Install automatically
+            if (_options.Multiplayer && !exeExists)
+            {
+                StartInstallFlow(false);
+                return;
+            }
+
+            // Pending CLI /mode with missing game or ROM -> install first, then launch
+            if (_pendingCliPlan != null && (!exeExists || !romReady))
+            {
+                StartInstallFlow(true);
+                return;
+            }
+
+            // Partial install (exe exists, ROM missing) -> unpack ROM cleanly on Install page
+            if (exeExists && !romReady && !_options.Multiplayer)
+            {
+                StartInstallFlow(false);
+                return;
+            }
+
+            // Already installed: go straight to Home (and quietly ensure cfg + shortcuts if normal launch)
+            if (exeExists && romReady)
+            {
+                if (!_options.Multiplayer)
+                {
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try
+                        {
+                            Program.UpdateConfig(Path.Combine(Program.InstallDir, "mvc2.cfg"), Program.ConfigSettings);
+                            Program.EnsureDesktopShortcuts();
+                        }
+                        catch
+                        {
+                        }
+                    });
+                }
+                ShowHomePage();
+                TryAutoFillClipboard(true);
+                return;
+            }
+
+            // Fresh PC (not installed): show Home in Not Installed state with big gold Install button
+            ShowHomePage();
+        }
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            if (!_isInstalling && _homePage != null && _homePage.Visible && _homeInstalledView != null && _homeInstalledView.Visible)
+            {
+                TryAutoFillClipboard(false);
+            }
+        }
+
+        private void BuildHeader()
+        {
+            _headerPanel = new Panel();
+            _headerPanel.BackColor = Theme.HeaderBg;
+            _headerPanel.Bounds = new Rectangle(0, 0, ClientSize.Width, S(90));
+            _headerPanel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                // Left gold accent bar beside title
+                RectangleF bar = new RectangleF(S(32), S(21), S(5), S(48));
+                using (GraphicsPath barPath = GfxUtil.CreateRoundedRect(bar, S(3)))
+                using (var goldBrush = new SolidBrush(Theme.Gold))
+                {
+                    g.FillPath(goldBrush, barPath);
+                }
+                // Subtle bottom divider
+                using (var divPen = new Pen(Theme.BorderSubtle, 1f))
+                {
+                    g.DrawLine(divPen, 0, _headerPanel.Height - 1, _headerPanel.Width, _headerPanel.Height - 1);
+                }
+            };
+
+            var titleLabel = new Label();
+            titleLabel.Text = "MARVEL VS. CAPCOM 2";
+            titleLabel.Font = MakeFont("Segoe UI", 20f, FontStyle.Bold);
+            titleLabel.ForeColor = Theme.TextPrimary;
+            titleLabel.BackColor = Theme.HeaderBg;
+            titleLabel.AutoSize = false;
+            titleLabel.Bounds = new Rectangle(S(48), S(16), S(560), S(38));
+
+            var subLabel = new Label();
+            subLabel.UseMnemonic = false;
+            subLabel.Text = "Arcade Native Port  ·  Rollback Netplay & Local Play";
+            subLabel.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Regular);
+            subLabel.ForeColor = Theme.TextMuted;
+            subLabel.BackColor = Theme.HeaderBg;
+            subLabel.AutoSize = false;
+            subLabel.Bounds = new Rectangle(S(50), S(54), S(560), S(22));
+
+            _repairButton = new RoundButton();
+            _repairButton.Text = "Install / Repair";
+            _repairButton.IsPrimary = false;
+            _repairButton.CornerRadius = S(8);
+            _repairButton.Font = MakeFont("Segoe UI", 9.0f, FontStyle.Bold);
+            _repairButton.Bounds = new Rectangle(ClientSize.Width - S(32) - S(128), S(27), S(128), S(36));
+            _repairButton.Click += delegate
+            {
+                ClearBanner();
+                StartInstallFlow(false);
+            };
+
+            _statusBadge = new StatusBadge(_dpiScale);
+            _statusBadge.Font = MakeFont("Segoe UI", 9.0f, FontStyle.Bold);
+            _statusBadge.Bounds = new Rectangle(_repairButton.Left - S(12) - S(156), S(29), S(156), S(32));
+
+            _headerPanel.Controls.Add(titleLabel);
+            _headerPanel.Controls.Add(subLabel);
+            _headerPanel.Controls.Add(_statusBadge);
+            _headerPanel.Controls.Add(_repairButton);
+            Controls.Add(_headerPanel);
+        }
+
+        private void BuildBanner()
+        {
+            _bannerCard = new PanelCard();
+            _bannerCard.CornerRadius = S(10);
+            _bannerCard.BorderWidth = 1.2f;
+            _bannerCard.Visible = false;
+
+            _bannerText = new Label();
+            _bannerText.UseMnemonic = false;
+            _bannerText.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Regular);
+            _bannerText.AutoSize = false;
+            _bannerText.TextAlign = ContentAlignment.MiddleLeft;
+            _bannerText.AutoEllipsis = true;
+
+            _bannerDismissBtn = new RoundButton();
+            _bannerDismissBtn.Text = "×";
+            _bannerDismissBtn.IsPrimary = false;
+            _bannerDismissBtn.UseCustomColors = true;
+            _bannerDismissBtn.CornerRadius = S(6);
+            _bannerDismissBtn.Font = MakeFont("Segoe UI", 11f, FontStyle.Bold);
+            _bannerDismissBtn.Click += delegate
+            {
+                ClearBanner();
+            };
+
+            _bannerCard.Controls.Add(_bannerText);
+            _bannerCard.Controls.Add(_bannerDismissBtn);
+            Controls.Add(_bannerCard);
+        }
+
+        private void BuildContentPages()
+        {
+            _contentHost = new Panel();
+            _contentHost.BackColor = Theme.Bg;
+            Controls.Add(_contentHost);
+
+            BuildHomePage();
+            BuildInstallPage();
+
+            _contentHost.Controls.Add(_homePage);
+            _contentHost.Controls.Add(_installPage);
+        }
+
+        private void BuildHomePage()
+        {
+            _homePage = new Panel();
+            _homePage.BackColor = Theme.Bg;
+            _homePage.Dock = DockStyle.Fill;
+
+            BuildHomeInstalledView();
+            BuildHomeNotInstalledView();
+
+            _homePage.Controls.Add(_homeInstalledView);
+            _homePage.Controls.Add(_homeNotInstalledView);
+        }
+
+        private void BuildHomeInstalledView()
+        {
+            _homeInstalledView = new Panel();
+            _homeInstalledView.BackColor = Theme.Bg;
+            _homeInstalledView.Dock = DockStyle.Fill;
+
+            int padX = S(32);
+            int padTop = S(18);
+            int gap = S(22);
+            int cardH = S(472);
+            int leftW = S(368);
+            int rightW = ClientSize.Width - padX * 2 - gap - leftW;
+
+            // LEFT CARD: Single player / local play
+            var singleCard = new PanelCard();
+            singleCard.FillColor = Theme.CardBgAlt;
+            singleCard.BorderColor = Theme.Border;
+            singleCard.CornerRadius = S(14);
+            singleCard.Bounds = new Rectangle(padX, padTop, leftW, cardH);
+
+            int inPad = S(26);
+            int innerW = leftW - inPad * 2;
+
+            var singleEyebrow = new Label();
+            singleEyebrow.UseMnemonic = false;
+            singleEyebrow.Text = "SINGLE PLAYER & LOCAL";
+            singleEyebrow.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Bold);
+            singleEyebrow.ForeColor = Theme.Gold;
+            singleEyebrow.BackColor = Theme.CardBgAlt;
+            singleEyebrow.Bounds = new Rectangle(inPad, S(26), innerW, S(20));
+
+            var singleTitle = new Label();
+            singleTitle.Text = "Play Arcade";
+            singleTitle.Font = MakeFont("Segoe UI", 18.5f, FontStyle.Bold);
+            singleTitle.ForeColor = Theme.TextPrimary;
+            singleTitle.BackColor = Theme.CardBgAlt;
+            singleTitle.Bounds = new Rectangle(inPad, S(48), innerW, S(36));
+
+            var singleDesc = new Label();
+            singleDesc.Text = "Jump right into Marvel vs. Capcom 2 on this PC — solo or with local controllers.";
+            singleDesc.Font = MakeFont("Segoe UI", 9.75f, FontStyle.Regular);
+            singleDesc.ForeColor = Theme.TextMuted;
+            singleDesc.BackColor = Theme.CardBgAlt;
+            singleDesc.Bounds = new Rectangle(inPad, S(88), innerW, S(46));
+
+            // Compact features box
+            var specsBox = new PanelCard();
+            specsBox.FillColor = Theme.InsetBg;
+            specsBox.BorderColor = Theme.BorderSubtle;
+            specsBox.CornerRadius = S(10);
+            specsBox.Bounds = new Rectangle(inPad, S(142), innerW, S(156));
+
+            string[] bullets = new string[]
+            {
+                "Native Windows port (" + Program.GameVersion + ")",
+                "Sharp fullscreen 4:3 GPU scaling",
+                "Arcade ROM prepacked & verified",
+                "Secret Factor points progression"
+            };
+            for (int i = 0; i < bullets.Length; i++)
+            {
+                int rowY = S(15) + i * S(33);
+                var dot = new Label();
+                dot.Text = "✓";
+                dot.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Bold);
+                dot.ForeColor = Theme.Gold;
+                dot.BackColor = Theme.InsetBg;
+                dot.Bounds = new Rectangle(S(14), rowY, S(20), S(24));
+
+                var txt = new Label();
+                txt.UseMnemonic = false;
+                txt.Text = bullets[i];
+                txt.Font = MakeFont("Segoe UI", 9.25f, FontStyle.Regular);
+                txt.ForeColor = Theme.TextPrimary;
+                txt.BackColor = Theme.InsetBg;
+                txt.AutoEllipsis = true;
+                txt.Bounds = new Rectangle(S(38), rowY, innerW - S(52), S(24));
+
+                specsBox.Controls.Add(dot);
+                specsBox.Controls.Add(txt);
+            }
+
+            _playSingleButton = new RoundButton();
+            _playSingleButton.Text = "▶   Play";
+            _playSingleButton.IsPrimary = true;
+            _playSingleButton.CornerRadius = S(12);
+            _playSingleButton.Font = MakeFont("Segoe UI", 13.5f, FontStyle.Bold);
+            _playSingleButton.Bounds = new Rectangle(inPad, cardH - S(112), innerW, S(56));
+            _playSingleButton.Click += delegate
+            {
+                TryLaunchFromUi(Program.BuildLaunchPlan(Program.PlayMode.Single, null));
+            };
+
+            var pathNote = new Label();
+            pathNote.Text = Program.InstallDir;
+            pathNote.Font = MakeFont("Segoe UI", 8.25f, FontStyle.Regular);
+            pathNote.ForeColor = Theme.TextDim;
+            pathNote.BackColor = Theme.CardBgAlt;
+            pathNote.TextAlign = ContentAlignment.MiddleCenter;
+            pathNote.AutoEllipsis = true;
+            pathNote.Bounds = new Rectangle(inPad, cardH - S(42), innerW, S(22));
+
+            singleCard.Controls.Add(singleEyebrow);
+            singleCard.Controls.Add(singleTitle);
+            singleCard.Controls.Add(singleDesc);
+            singleCard.Controls.Add(specsBox);
+            singleCard.Controls.Add(_playSingleButton);
+            singleCard.Controls.Add(pathNote);
+
+            // RIGHT CARD: Play with a friend
+            var friendCard = new PanelCard();
+            friendCard.FillColor = Theme.CardBg;
+            friendCard.BorderColor = Theme.Border;
+            friendCard.CornerRadius = S(14);
+            friendCard.Bounds = new Rectangle(padX + leftW + gap, padTop, rightW, cardH);
+
+            int fPad = S(26);
+            int fInnerW = rightW - fPad * 2;
+
+            var friendEyebrow = new Label();
+            friendEyebrow.Text = "MULTIPLAYER  ·  ROLLBACK NETPLAY";
+            friendEyebrow.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Bold);
+            friendEyebrow.ForeColor = Theme.Gold;
+            friendEyebrow.BackColor = Theme.CardBg;
+            friendEyebrow.Bounds = new Rectangle(fPad, S(24), fInnerW, S(20));
+
+            var friendTitle = new Label();
+            friendTitle.Text = "Play with a friend";
+            friendTitle.Font = MakeFont("Segoe UI", 16.5f, FontStyle.Bold);
+            friendTitle.ForeColor = Theme.TextPrimary;
+            friendTitle.BackColor = Theme.CardBg;
+            friendTitle.Bounds = new Rectangle(fPad, S(46), fInnerW, S(34));
+
+            // Section 1: Inline Join with a code
+            var joinPanel = new PanelCard();
+            joinPanel.FillColor = Theme.InsetBg;
+            joinPanel.BorderColor = Theme.BorderSubtle;
+            joinPanel.CornerRadius = S(10);
+            joinPanel.Bounds = new Rectangle(fPad, S(86), fInnerW, S(96));
+
+            int jpPad = S(16);
+            int jpW = fInnerW - jpPad * 2;
+
+            var joinLabel = new Label();
+            joinLabel.Text = "Join with a code";
+            joinLabel.Font = MakeFont("Segoe UI", 10.5f, FontStyle.Bold);
+            joinLabel.ForeColor = Theme.TextPrimary;
+            joinLabel.BackColor = Theme.InsetBg;
+            joinLabel.Bounds = new Rectangle(jpPad, S(12), S(160), S(22));
+
+            _joinHintLabel = new Label();
+            _joinHintLabel.Text = "Code, IP:PORT, or mvc2://join/...";
+            _joinHintLabel.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Regular);
+            _joinHintLabel.ForeColor = Theme.TextDim;
+            _joinHintLabel.BackColor = Theme.InsetBg;
+            _joinHintLabel.TextAlign = ContentAlignment.MiddleRight;
+            _joinHintLabel.AutoEllipsis = true;
+            _joinHintLabel.Bounds = new Rectangle(jpPad + S(164), S(13), jpW - S(164), S(20));
+
+            int btnJoinW = S(86);
+            int btnPasteW = S(70);
+            int rowGap = S(8);
+            int inputW = jpW - btnJoinW - btnPasteW - rowGap * 2;
+            int rowYJoin = S(40);
+            int rowHJoin = S(40);
+
+            _joinInput = new RoundedTextInput(
+                _dpiScale,
+                MakeFont("Consolas", 11.0f, FontStyle.Regular),
+                MakeFont("Segoe UI", 9.25f, FontStyle.Regular));
+            _joinInput.PlaceholderText = "600010-302N4H-MASW94 or 192.168.1.10:7000";
+            _joinInput.Bounds = new Rectangle(jpPad, rowYJoin, inputW, rowHJoin);
+            _joinInput.EnterPressed += delegate
+            {
+                OnJoinCodeClicked();
+            };
+
+            var pasteBtn = new RoundButton();
+            pasteBtn.Text = "Paste";
+            pasteBtn.IsPrimary = false;
+            pasteBtn.CornerRadius = S(9);
+            pasteBtn.Font = MakeFont("Segoe UI", 9.0f, FontStyle.Bold);
+            pasteBtn.Bounds = new Rectangle(_joinInput.Right + rowGap, rowYJoin, btnPasteW, rowHJoin);
+            pasteBtn.Click += delegate
+            {
+                OnPasteClicked();
+            };
+
+            var joinBtn = new RoundButton();
+            joinBtn.Text = "Join";
+            joinBtn.IsPrimary = true;
+            joinBtn.CornerRadius = S(9);
+            joinBtn.Font = MakeFont("Segoe UI", 10.0f, FontStyle.Bold);
+            joinBtn.Bounds = new Rectangle(pasteBtn.Right + rowGap, rowYJoin, btnJoinW, rowHJoin);
+            joinBtn.Click += delegate
+            {
+                OnJoinCodeClicked();
+            };
+
+            joinPanel.Controls.Add(joinLabel);
+            joinPanel.Controls.Add(_joinHintLabel);
+            joinPanel.Controls.Add(_joinInput);
+            joinPanel.Controls.Add(pasteBtn);
+            joinPanel.Controls.Add(joinBtn);
+
+            // Section 2: Action tiles (Host, LAN, Online Lobby)
+            int tileY = joinPanel.Bottom + S(12);
+            int tileGap = S(10);
+            int tileH = S(78);
+
+            Font tileTitleFont = MakeFont("Segoe UI", 10.75f, FontStyle.Bold);
+            Font tileSubFont = MakeFont("Segoe UI", 8.75f, FontStyle.Regular);
+
+            var hostTile = new ActionTileButton(_dpiScale);
+            hostTile.TitleText = "Host a game (online / LAN)";
+            hostTile.SubtitleText = "Starts a session (--host 7000). Your game code appears on screen — Ctrl+C copies it.";
+            hostTile.TitleFont = tileTitleFont;
+            hostTile.SubtitleFont = tileSubFont;
+            hostTile.AccessibleName = hostTile.TitleText;
+            hostTile.Bounds = new Rectangle(fPad, tileY, fInnerW, tileH);
+            hostTile.Click += delegate
+            {
+                TryLaunchFromUi(Program.BuildLaunchPlan(Program.PlayMode.Host, null));
+            };
+            tileY += tileH + tileGap;
+
+            var lanTile = new ActionTileButton(_dpiScale);
+            lanTile.TitleText = "Join on this network (LAN)";
+            lanTile.SubtitleText = "Auto-join a friend hosting on the same Wi-Fi or home network (--join lan).";
+            lanTile.TitleFont = tileTitleFont;
+            lanTile.SubtitleFont = tileSubFont;
+            lanTile.AccessibleName = lanTile.TitleText;
+            lanTile.Bounds = new Rectangle(fPad, tileY, fInnerW, tileH);
+            lanTile.Click += delegate
+            {
+                TryLaunchFromUi(Program.BuildLaunchPlan(Program.PlayMode.Lan, null));
+            };
+            tileY += tileH + tileGap;
+
+            var lobbyTile = new ActionTileButton(_dpiScale);
+            lobbyTile.TitleText = "Online lobby (everyone)";
+            lobbyTile.SubtitleText = "In game press F1 then Tab -> NETPLAY -> Play online (first time: sign in by QR / web address).";
+            lobbyTile.TitleFont = tileTitleFont;
+            lobbyTile.SubtitleFont = tileSubFont;
+            lobbyTile.AccessibleName = lobbyTile.TitleText;
+            lobbyTile.Bounds = new Rectangle(fPad, tileY, fInnerW, tileH);
+            lobbyTile.Click += delegate
+            {
+                TryLaunchFromUi(Program.BuildLaunchPlan(Program.PlayMode.Lobby, null));
+            };
+
+            friendCard.Controls.Add(friendEyebrow);
+            friendCard.Controls.Add(friendTitle);
+            friendCard.Controls.Add(joinPanel);
+            friendCard.Controls.Add(hostTile);
+            friendCard.Controls.Add(lanTile);
+            friendCard.Controls.Add(lobbyTile);
+
+            // BOTTOM SETTINGS BAR: Controller input backend toggle (SDL3 vs XInput)
+            int barTop = padTop + cardH + S(14);
+            int barH = S(64);
+            int barW = ClientSize.Width - padX * 2;
+
+            var settingsBar = new PanelCard();
+            settingsBar.FillColor = Theme.CardBgAlt;
+            settingsBar.BorderColor = Theme.Border;
+            settingsBar.CornerRadius = S(12);
+            settingsBar.Bounds = new Rectangle(padX, barTop, barW, barH);
+
+            int toggleW = S(336);
+            int toggleH = S(38);
+            int toggleX = barW - S(20) - toggleW;
+            int toggleY = (barH - toggleH) / 2;
+
+            var inputTitle = new Label();
+            inputTitle.Text = "Controller input";
+            inputTitle.Font = MakeFont("Segoe UI", 10.25f, FontStyle.Bold);
+            inputTitle.ForeColor = Theme.TextPrimary;
+            inputTitle.BackColor = Theme.CardBgAlt;
+            inputTitle.Bounds = new Rectangle(S(22), S(11), toggleX - S(36), S(22));
+
+            _inputModeDescLabel = new Label();
+            _inputModeDescLabel.UseMnemonic = false;
+            _inputModeDescLabel.Font = MakeFont("Segoe UI", 8.75f, FontStyle.Regular);
+            _inputModeDescLabel.ForeColor = Theme.TextMuted;
+            _inputModeDescLabel.BackColor = Theme.CardBgAlt;
+            _inputModeDescLabel.AutoEllipsis = true;
+            _inputModeDescLabel.Bounds = new Rectangle(S(22), S(34), toggleX - S(36), S(20));
+
+            _inputModeToggle = new SegmentedToggle(_dpiScale, "SDL3  (All pads)", "XInput  (Xbox)");
+            _inputModeToggle.Font = MakeFont("Segoe UI", 9.0f, FontStyle.Bold);
+            _inputModeToggle.Bounds = new Rectangle(toggleX, toggleY, toggleW, toggleH);
+            _inputModeToggle.SelectedIndexChanged += delegate
+            {
+                OnInputModeToggleChanged();
+            };
+
+            SyncInputModeControlFromDisk();
+
+            settingsBar.Controls.Add(inputTitle);
+            settingsBar.Controls.Add(_inputModeDescLabel);
+            settingsBar.Controls.Add(_inputModeToggle);
+
+            _homeInstalledView.Controls.Add(singleCard);
+            _homeInstalledView.Controls.Add(friendCard);
+            _homeInstalledView.Controls.Add(settingsBar);
+        }
+
+        private void SyncInputModeControlFromDisk()
+        {
+            if (_inputModeToggle == null)
+            {
+                return;
+            }
+            string mode = Program.ReadInputMode();
+            bool isXInput = string.Equals(mode, Program.InputModeXInput, StringComparison.OrdinalIgnoreCase);
+            _suppressInputToggleWrite = true;
+            try
+            {
+                _inputModeToggle.SelectedIndex = isXInput ? 1 : 0;
+                UpdateInputModeDescription(isXInput);
+            }
+            finally
+            {
+                _suppressInputToggleWrite = false;
+            }
+        }
+
+        private void UpdateInputModeDescription(bool isXInput)
+        {
+            if (_inputModeDescLabel == null)
+            {
+                return;
+            }
+            _inputModeDescLabel.Text = isXInput
+                ? "XInput only — Xbox pads & DS4Windows / ViGEm virtual controllers"
+                : "SDL3 — all controllers (DualSense, DS4, Switch, Xbox) [default]";
+        }
+
+        private void OnInputModeToggleChanged()
+        {
+            bool isXInput = _inputModeToggle.SelectedIndex == 1;
+            UpdateInputModeDescription(isXInput);
+            if (_suppressInputToggleWrite)
+            {
+                return;
+            }
+
+            string targetMode = isXInput ? Program.InputModeXInput : Program.InputModeSdl3;
+            try
+            {
+                Program.WriteInputMode(targetMode);
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(BannerKind.Error, "Could not save controller input setting: " + ex.Message);
+            }
+        }
+
+        private void BuildHomeNotInstalledView()
+        {
+            _homeNotInstalledView = new Panel();
+            _homeNotInstalledView.BackColor = Theme.Bg;
+            _homeNotInstalledView.Dock = DockStyle.Fill;
+            _homeNotInstalledView.Visible = false;
+
+            int cardW = S(680);
+            int cardH = S(420);
+            int cardX = (ClientSize.Width - cardW) / 2;
+            int cardY = S(52);
+
+            var card = new PanelCard();
+            card.FillColor = Theme.CardBg;
+            card.BorderColor = Theme.Border;
+            card.CornerRadius = S(14);
+            card.Bounds = new Rectangle(cardX, cardY, cardW, cardH);
+
+            int pad = S(34);
+            int innerW = cardW - pad * 2;
+
+            var eyebrow = new Label();
+            eyebrow.Text = "ONE-CLICK SETUP";
+            eyebrow.Font = MakeFont("Segoe UI", 8.75f, FontStyle.Bold);
+            eyebrow.ForeColor = Theme.Gold;
+            eyebrow.BackColor = Theme.CardBg;
+            eyebrow.Bounds = new Rectangle(pad, S(30), innerW, S(20));
+
+            var title = new Label();
+            title.Text = "Install Marvel vs. Capcom 2";
+            title.Font = MakeFont("Segoe UI", 20f, FontStyle.Bold);
+            title.ForeColor = Theme.TextPrimary;
+            title.BackColor = Theme.CardBg;
+            title.Bounds = new Rectangle(pad, S(54), innerW, S(40));
+
+            var subtitle = new Label();
+            subtitle.Text = "Everything you need is set up automatically — the native Windows build, the included arcade ROM, display settings, and Desktop shortcuts.";
+            subtitle.Font = MakeFont("Segoe UI", 9.75f, FontStyle.Regular);
+            subtitle.ForeColor = Theme.TextMuted;
+            subtitle.BackColor = Theme.CardBg;
+            subtitle.Bounds = new Rectangle(pad, S(100), innerW, S(46));
+
+            var infoBox = new PanelCard();
+            infoBox.FillColor = Theme.InsetBg;
+            infoBox.BorderColor = Theme.BorderSubtle;
+            infoBox.CornerRadius = S(10);
+            infoBox.Bounds = new Rectangle(pad, S(162), innerW, S(124));
+
+            string[] steps = new string[]
+            {
+                "1.  Downloads Arcade Native " + Program.GameVersion + " (~9 MB)",
+                "2.  Unpacks the included arcade ROM (mvsc2.zip)",
+                "3.  Configures fullscreen sharp pixels, rollback netplay & shortcuts"
+            };
+            for (int i = 0; i < steps.Length; i++)
+            {
+                var line = new Label();
+                line.UseMnemonic = false;
+                line.Text = steps[i];
+                line.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Regular);
+                line.ForeColor = Theme.TextPrimary;
+                line.BackColor = Theme.InsetBg;
+                line.Bounds = new Rectangle(S(18), S(16) + i * S(32), innerW - S(36), S(26));
+                infoBox.Controls.Add(line);
+            }
+
+            var installBtn = new RoundButton();
+            installBtn.Text = "Install Marvel vs. Capcom 2";
+            installBtn.IsPrimary = true;
+            installBtn.CornerRadius = S(12);
+            installBtn.Font = MakeFont("Segoe UI", 13.0f, FontStyle.Bold);
+            installBtn.Bounds = new Rectangle(pad, S(308), innerW, S(56));
+            installBtn.Click += delegate
+            {
+                ClearBanner();
+                StartInstallFlow(false);
+            };
+
+            var destNote = new Label();
+            destNote.Text = "Installs to " + Program.InstallDir;
+            destNote.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Regular);
+            destNote.ForeColor = Theme.TextDim;
+            destNote.BackColor = Theme.CardBg;
+            destNote.TextAlign = ContentAlignment.MiddleCenter;
+            destNote.Bounds = new Rectangle(pad, S(376), innerW, S(22));
+
+            card.Controls.Add(eyebrow);
+            card.Controls.Add(title);
+            card.Controls.Add(subtitle);
+            card.Controls.Add(infoBox);
+            card.Controls.Add(installBtn);
+            card.Controls.Add(destNote);
+
+            _homeNotInstalledView.Controls.Add(card);
+        }
+
+        private void BuildInstallPage()
+        {
+            _installPage = new Panel();
+            _installPage.BackColor = Theme.Bg;
+            _installPage.Dock = DockStyle.Fill;
+            _installPage.Visible = false;
+
+            int cardW = S(720);
+            int cardH = S(432);
+            int cardX = (ClientSize.Width - cardW) / 2;
+            int cardY = S(46);
+
+            var card = new PanelCard();
+            card.FillColor = Theme.CardBg;
+            card.BorderColor = Theme.Border;
+            card.CornerRadius = S(14);
+            card.Bounds = new Rectangle(cardX, cardY, cardW, cardH);
+
+            int pad = S(34);
+            int innerW = cardW - pad * 2;
+
+            var eyebrow = new Label();
+            eyebrow.Text = "INSTALLING  ·  ARCADE NATIVE " + Program.GameVersion.ToUpperInvariant();
+            eyebrow.Font = MakeFont("Segoe UI", 8.75f, FontStyle.Bold);
+            eyebrow.ForeColor = Theme.Gold;
+            eyebrow.BackColor = Theme.CardBg;
+            eyebrow.Bounds = new Rectangle(pad, S(28), innerW, S(20));
+
+            _installStepHeading = new Label();
+            _installStepHeading.UseMnemonic = false;
+            _installStepHeading.Text = "Preparing installation...";
+            _installStepHeading.Font = MakeFont("Segoe UI", 16.5f, FontStyle.Bold);
+            _installStepHeading.ForeColor = Theme.TextPrimary;
+            _installStepHeading.BackColor = Theme.CardBg;
+            _installStepHeading.AutoEllipsis = true;
+            _installStepHeading.Bounds = new Rectangle(pad, S(54), innerW, S(34));
+
+            _installDetailLabel = new Label();
+            _installDetailLabel.UseMnemonic = false;
+            _installDetailLabel.Text = Program.InstallDir;
+            _installDetailLabel.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Regular);
+            _installDetailLabel.ForeColor = Theme.TextMuted;
+            _installDetailLabel.BackColor = Theme.CardBg;
+            _installDetailLabel.AutoEllipsis = true;
+            _installDetailLabel.Bounds = new Rectangle(pad, S(96), innerW - S(90), S(24));
+
+            _installPercentLabel = new Label();
+            _installPercentLabel.Text = "0%";
+            _installPercentLabel.Font = MakeFont("Segoe UI", 11.5f, FontStyle.Bold);
+            _installPercentLabel.ForeColor = Theme.Gold;
+            _installPercentLabel.BackColor = Theme.CardBg;
+            _installPercentLabel.TextAlign = ContentAlignment.MiddleRight;
+            _installPercentLabel.Bounds = new Rectangle(pad + innerW - S(86), S(92), S(86), S(28));
+
+            _installProgressBar = new GoldProgressBar();
+            _installProgressBar.Bounds = new Rectangle(pad, S(128), innerW, S(18));
+            _installProgressBar.Value = 0;
+
+            var stepsPanel = new PanelCard();
+            stepsPanel.FillColor = Theme.InsetBg;
+            stepsPanel.BorderColor = Theme.BorderSubtle;
+            stepsPanel.CornerRadius = S(10);
+            stepsPanel.Bounds = new Rectangle(pad, S(168), innerW, S(170));
+
+            string[] stepNames = new string[]
+            {
+                "Game build — Arcade Native " + Program.GameVersion,
+                "Included arcade ROM (mvsc2.zip)",
+                "Display & rollback netplay settings (mvc2.cfg)",
+                "Desktop shortcuts (Play & Multiplayer)"
+            };
+
+            _stepIcons = new Label[stepNames.Length];
+            _stepTexts = new Label[stepNames.Length];
+
+            for (int i = 0; i < stepNames.Length; i++)
+            {
+                int rowY = S(18) + i * S(35);
+
+                var iconLbl = new Label();
+                iconLbl.Text = "○";
+                iconLbl.Font = MakeFont("Segoe UI", 10.5f, FontStyle.Bold);
+                iconLbl.ForeColor = Theme.TextDim;
+                iconLbl.BackColor = Theme.InsetBg;
+                iconLbl.TextAlign = ContentAlignment.MiddleCenter;
+                iconLbl.Bounds = new Rectangle(S(14), rowY, S(24), S(26));
+
+                var textLbl = new Label();
+                textLbl.UseMnemonic = false;
+                textLbl.Text = stepNames[i];
+                textLbl.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Regular);
+                textLbl.ForeColor = Theme.TextDim;
+                textLbl.BackColor = Theme.InsetBg;
+                textLbl.TextAlign = ContentAlignment.MiddleLeft;
+                textLbl.Bounds = new Rectangle(S(46), rowY, innerW - S(64), S(26));
+
+                _stepIcons[i] = iconLbl;
+                _stepTexts[i] = textLbl;
+
+                stepsPanel.Controls.Add(iconLbl);
+                stepsPanel.Controls.Add(textLbl);
+            }
+
+            var footerPath = new Label();
+            footerPath.Text = Program.InstallDir;
+            footerPath.Font = MakeFont("Segoe UI", 8.5f, FontStyle.Regular);
+            footerPath.ForeColor = Theme.TextDim;
+            footerPath.BackColor = Theme.CardBg;
+            footerPath.TextAlign = ContentAlignment.MiddleLeft;
+            footerPath.AutoEllipsis = true;
+            footerPath.Bounds = new Rectangle(pad, S(364), innerW - S(130), S(38));
+
+            _installCancelButton = new RoundButton();
+            _installCancelButton.Text = "Cancel";
+            _installCancelButton.IsPrimary = false;
+            _installCancelButton.CornerRadius = S(9);
+            _installCancelButton.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Bold);
+            _installCancelButton.Bounds = new Rectangle(pad + innerW - S(116), S(364), S(116), S(38));
+            _installCancelButton.Click += delegate
+            {
+                OnInstallCancelClicked();
+            };
+
+            card.Controls.Add(eyebrow);
+            card.Controls.Add(_installStepHeading);
+            card.Controls.Add(_installDetailLabel);
+            card.Controls.Add(_installPercentLabel);
+            card.Controls.Add(_installProgressBar);
+            card.Controls.Add(stepsPanel);
+            card.Controls.Add(footerPath);
+            card.Controls.Add(_installCancelButton);
+
+            _installPage.Controls.Add(card);
+        }
+
+        private void LayoutMainRegions()
+        {
+            int topY = _headerPanel.Bottom;
+            if (_bannerKind != BannerKind.None)
+            {
+                int bPadX = S(32);
+                int bTop = topY + S(12);
+                int bH = S(42);
+                _bannerCard.Bounds = new Rectangle(bPadX, bTop, ClientSize.Width - bPadX * 2, bH);
+                _bannerDismissBtn.Bounds = new Rectangle(_bannerCard.Width - S(36), S(7), S(28), S(28));
+                _bannerText.Bounds = new Rectangle(S(16), 0, _bannerCard.Width - S(62), bH);
+                _bannerCard.Visible = true;
+                topY = _bannerCard.Bottom;
+            }
+            else
+            {
+                _bannerCard.Visible = false;
+            }
+
+            _contentHost.Bounds = new Rectangle(0, topY, ClientSize.Width, Math.Max(S(200), ClientSize.Height - topY));
+        }
+
+        private void ShowBanner(BannerKind kind, string message)
+        {
+            _bannerKind = kind;
+            if (kind == BannerKind.None || string.IsNullOrEmpty(message))
+            {
+                _bannerKind = BannerKind.None;
+                LayoutMainRegions();
+                return;
+            }
+
+            if (kind == BannerKind.Error)
+            {
+                _bannerCard.FillColor = Theme.ErrorBg;
+                _bannerCard.BorderColor = Theme.ErrorBorder;
+                _bannerText.BackColor = Theme.ErrorBg;
+                _bannerText.ForeColor = Theme.ErrorText;
+                _bannerDismissBtn.CustomFill = Theme.ErrorBg;
+                _bannerDismissBtn.CustomHover = Color.FromArgb(88, 34, 44);
+                _bannerDismissBtn.CustomPressed = Theme.ErrorBg;
+                _bannerDismissBtn.CustomBorder = Theme.ErrorBorder;
+                _bannerDismissBtn.CustomForeColor = Theme.ErrorText;
+            }
+            else if (kind == BannerKind.Success)
+            {
+                _bannerCard.FillColor = Theme.SuccessBg;
+                _bannerCard.BorderColor = Theme.SuccessBorder;
+                _bannerText.BackColor = Theme.SuccessBg;
+                _bannerText.ForeColor = Theme.SuccessText;
+                _bannerDismissBtn.CustomFill = Theme.SuccessBg;
+                _bannerDismissBtn.CustomHover = Color.FromArgb(28, 66, 51);
+                _bannerDismissBtn.CustomPressed = Theme.SuccessBg;
+                _bannerDismissBtn.CustomBorder = Theme.SuccessBorder;
+                _bannerDismissBtn.CustomForeColor = Theme.SuccessText;
+            }
+            else
+            {
+                _bannerCard.FillColor = Theme.InfoBg;
+                _bannerCard.BorderColor = Theme.InfoBorder;
+                _bannerText.BackColor = Theme.InfoBg;
+                _bannerText.ForeColor = Theme.InfoText;
+                _bannerDismissBtn.CustomFill = Theme.InfoBg;
+                _bannerDismissBtn.CustomHover = Color.FromArgb(62, 52, 34);
+                _bannerDismissBtn.CustomPressed = Theme.InfoBg;
+                _bannerDismissBtn.CustomBorder = Theme.InfoBorder;
+                _bannerDismissBtn.CustomForeColor = Theme.InfoText;
+            }
+
+            _bannerText.Text = message;
+            _bannerCard.Invalidate();
+            LayoutMainRegions();
+        }
+
+        private void ClearBanner()
+        {
+            ShowBanner(BannerKind.None, null);
+        }
+
+        private void RefreshHomeState()
+        {
+            bool installed = Program.IsGameExeInstalled();
+            if (_isInstalling || _isPreviewInstall)
+            {
+                _statusBadge.SetWorking("Installing...");
+                _repairButton.Visible = false;
+            }
+            else if (installed)
+            {
+                _statusBadge.SetInstalled(Program.GameVersion);
+                _repairButton.Visible = true;
+            }
+            else
+            {
+                _statusBadge.SetNotInstalled();
+                _repairButton.Visible = false;
+            }
+
+            if (_homeInstalledView != null && _homeNotInstalledView != null)
+            {
+                _homeInstalledView.Visible = installed;
+                _homeNotInstalledView.Visible = !installed;
+                if (installed)
+                {
+                    SyncInputModeControlFromDisk();
+                }
+            }
+        }
+
+        private void ShowHomePage()
+        {
+            _isPreviewInstall = false;
+            _installPage.Visible = false;
+            _homePage.Visible = true;
+            RefreshHomeState();
+        }
+
+        private void ShowInstallPage()
+        {
+            _homePage.Visible = false;
+            _installPage.Visible = true;
+            RefreshHomeState();
+        }
+
+        private void ShowInstallPreview()
+        {
+            _isPreviewInstall = true;
+            ShowInstallPage();
+            ApplyInstallProgress(new Program.SetupProgressInfo
+            {
+                StepIndex = 1,
+                Percent = 64,
+                Title = "Unpacking included ROM...",
+                Detail = "56.2 MB / 87.5 MB  ·  48.0 MB/s",
+                Marquee = false
+            });
+        }
+
+        private void UpdateStepChecklist(int activeStep)
+        {
+            for (int i = 0; i < _stepIcons.Length; i++)
+            {
+                if (i < activeStep)
+                {
+                    _stepIcons[i].Text = "✓";
+                    _stepIcons[i].ForeColor = Theme.SuccessText;
+                    _stepTexts[i].ForeColor = Theme.TextMuted;
+                }
+                else if (i == activeStep)
+                {
+                    _stepIcons[i].Text = "●";
+                    _stepIcons[i].ForeColor = Theme.Gold;
+                    _stepTexts[i].ForeColor = Theme.TextPrimary;
+                }
+                else
+                {
+                    _stepIcons[i].Text = "○";
+                    _stepIcons[i].ForeColor = Theme.TextDim;
+                    _stepTexts[i].ForeColor = Theme.TextDim;
+                }
+            }
+        }
+
+        private void ApplyInstallProgress(Program.SetupProgressInfo info)
+        {
+            if (IsDisposed || info == null)
+            {
+                return;
+            }
+
+            if (InvokeRequired)
+            {
+                try
+                {
+                    BeginInvoke((Action)delegate { ApplyInstallProgress(info); });
+                }
+                catch
+                {
+                }
+                return;
+            }
+
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(info.Title))
+            {
+                _installStepHeading.Text = info.Title;
+            }
+            if (info.Detail != null)
+            {
+                _installDetailLabel.Text = info.Detail;
+            }
+
+            _installProgressBar.Marquee = info.Marquee;
+            _installProgressBar.Value = info.Percent;
+            _installPercentLabel.Text = info.Marquee ? "..." : (info.Percent.ToString() + "%");
+            UpdateStepChecklist(info.StepIndex);
+        }
+
+        private void StartInstallFlow(bool launchPendingCliOnComplete)
+        {
+            if (_isInstalling)
+            {
+                return;
+            }
+
+            _isInstalling = true;
+            _isPreviewInstall = false;
+            ClearBanner();
+            _installCancelButton.Enabled = true;
+            _installCancelButton.Text = "Cancel";
+            ApplyInstallProgress(new Program.SetupProgressInfo
+            {
+                StepIndex = 0,
+                Percent = 5,
+                Title = "Starting setup...",
+                Detail = Program.InstallDir,
+                Marquee = false
+            });
+            ShowInstallPage();
+
+            if (_installCts != null)
+            {
+                try { _installCts.Dispose(); } catch { }
+            }
+            _installCts = new CancellationTokenSource();
+            CancellationToken token = _installCts.Token;
+
+            Thread worker = new Thread((ThreadStart)delegate
+            {
+                string errorMessage = null;
+                int rc = 0;
+
+                try
+                {
+                    rc = Program.RunSetupCore(
+                        _options.RomPath,
+                        false,
+                        token,
+                        delegate(Program.SetupProgressInfo p)
+                        {
+                            ApplyInstallProgress(p);
+                        },
+                        PromptForRomOnUiThread);
+                }
+                catch (Exception ex)
+                {
+                    rc = 1;
+                    errorMessage = ex.Message;
+                }
+
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (IsDisposed) return;
+
+                        _isInstalling = false;
+                        if (rc == 0)
+                        {
+                            TryApplyAppIcon();
+                            if (launchPendingCliOnComplete && _pendingCliPlan != null)
+                            {
+                                string exe = Path.Combine(Program.InstallDir, "mvc2.exe");
+                                try
+                                {
+                                    Program.LaunchGame(exe, Program.InstallDir, _pendingCliPlan.Arguments);
+                                    ExitCode = 0;
+                                    Close();
+                                    return;
+                                }
+                                catch (Exception launchEx)
+                                {
+                                    ShowHomePage();
+                                    ShowBanner(BannerKind.Error, "Installed, but could not launch game: " + launchEx.Message);
+                                    return;
+                                }
+                            }
+
+                            ShowHomePage();
+                            ShowBanner(BannerKind.Success, "Ready to play — Marvel vs. Capcom 2 " + Program.GameVersion + " is installed.");
+                            TryAutoFillClipboard(true);
+                        }
+                        else if (rc == 3)
+                        {
+                            ShowHomePage();
+                            ShowBanner(BannerKind.Info, "Installation cancelled.");
+                        }
+                        else
+                        {
+                            ShowHomePage();
+                            ShowBanner(BannerKind.Error, string.IsNullOrEmpty(errorMessage)
+                                ? "Setup could not finish. Check your connection or ROM file and try again."
+                                : errorMessage);
+                        }
+                    });
+                }
+                catch
+                {
+                }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        private void OnInstallCancelClicked()
+        {
+            if (_isPreviewInstall)
+            {
+                ShowHomePage();
+                return;
+            }
+
+            if (_isInstalling && _installCts != null && !_installCts.IsCancellationRequested)
+            {
+                _installCancelButton.Enabled = false;
+                _installCancelButton.Text = "Cancelling...";
+                _installDetailLabel.Text = "Stopping current step and cleaning up...";
+                try { _installCts.Cancel(); } catch { }
+            }
+            else
+            {
+                ShowHomePage();
+            }
+        }
+
+        private string PromptForRomOnUiThread()
+        {
+            string selected = null;
+            if (IsDisposed || !IsHandleCreated)
+            {
+                return null;
+            }
+
+            Invoke((Action)delegate
+            {
+                using (var dlg = new OpenFileDialog())
+                {
+                    dlg.Title = "Select your Marvel vs Capcom 2 arcade ROM (mvsc2.zip)";
+                    dlg.Filter = "ZIP Archive (*.zip)|*.zip|All Files (*.*)|*.*";
+                    dlg.FileName = "mvsc2.zip";
+                    dlg.CheckFileExists = true;
+                    dlg.Multiselect = false;
+                    dlg.RestoreDirectory = true;
+
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        selected = dlg.FileName;
+                    }
+                }
+            });
+            return selected;
+        }
+
+        private void TryAutoFillClipboard(bool forceCheck)
+        {
+            if (_joinInput == null)
+            {
+                return;
+            }
+
+            string detected = Program.TryGetJoinTargetFromClipboard();
+            if (string.IsNullOrEmpty(detected))
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(_joinInput.InputText) &&
+                (forceCheck || !string.Equals(detected, _lastAutoClipboard, StringComparison.Ordinal)))
+            {
+                _lastAutoClipboard = detected;
+                _joinInput.InputText = detected;
+                _joinHintLabel.Text = "Filled from clipboard — ready to join";
+                _joinHintLabel.ForeColor = Theme.Gold;
+            }
+        }
+
+        private void OnPasteClicked()
+        {
+            try
+            {
+                if (!Clipboard.ContainsText())
+                {
+                    ShowBanner(BannerKind.Info, "Nothing found on your clipboard to paste.");
+                    return;
+                }
+
+                string pasted = Program.NormalizeJoinTarget(Clipboard.GetText());
+                if (string.IsNullOrEmpty(pasted))
+                {
+                    ShowBanner(BannerKind.Info, "Clipboard text was empty.");
+                    return;
+                }
+
+                ClearBanner();
+                _joinInput.InputText = pasted;
+                _joinInput.FocusInput();
+                _joinHintLabel.Text = "Pasted from clipboard";
+                _joinHintLabel.ForeColor = Theme.Gold;
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(BannerKind.Error, "Could not read clipboard: " + ex.Message);
+            }
+        }
+
+        private void OnJoinCodeClicked()
+        {
+            try
+            {
+                Program.LaunchPlan plan = Program.BuildLaunchPlan(Program.PlayMode.JoinCode, _joinInput.InputText);
+                TryLaunchFromUi(plan);
+            }
+            catch (ArgumentException ex)
+            {
+                ShowBanner(BannerKind.Error, ex.Message);
+                _joinInput.FocusInput();
+            }
+        }
+
+        private void TryLaunchFromUi(Program.LaunchPlan plan)
+        {
+            if (plan == null)
+            {
+                return;
+            }
+
+            string mvc2Exe = Path.Combine(Program.InstallDir, "mvc2.exe");
+            if (!File.Exists(mvc2Exe))
+            {
+                RefreshHomeState();
+                ShowBanner(BannerKind.Error, "mvc2.exe was not found in " + Program.InstallDir + ". Click Install to set it up.");
+                return;
+            }
+
+            try
+            {
+                Program.LaunchGame(mvc2Exe, Program.InstallDir, plan.Arguments);
+                if (!string.IsNullOrEmpty(plan.HintMessage))
+                {
+                    ShowBanner(BannerKind.Info, plan.HintMessage);
+                }
+                else
+                {
+                    ClearBanner();
+                    ShowBanner(BannerKind.Success, "Launching Marvel vs. Capcom 2...");
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowBanner(BannerKind.Error, "Could not launch Marvel vs. Capcom 2: " + ex.Message);
+            }
         }
     }
 }
