@@ -20,6 +20,7 @@ namespace MvC2Setup
         private const string SetupExeName = "MvC2-Setup.exe";
         private const string InstallDir = @"C:\Games\MvC2\Arcade-Native";
         private const string ReleaseUrl = "https://github.com/gibletto/mvc2-naomi-dc/releases/download/1.1.4/mvc2-windows-1.1.4.zip";
+        private const string EmbeddedRomResourceName = "mvsc2_rom.zip";
         private const string ShortcutName = "Marvel vs Capcom 2.lnk";
         private const string MultiplayerShortcutName = "Marvel vs Capcom 2 - Multiplayer.lnk";
 
@@ -1098,8 +1099,12 @@ namespace MvC2Setup
                     UpdateUi("Checking game files...", InstallDir, 10, false);
                     EnsureGameBuild();
 
-                    // Step 2: Locate and install mvsc2.zip
-                    UpdateUi("Checking for mvsc2.zip arcade ROM...", Path.Combine(InstallDir, @"roms\mvsc2"), 35, false);
+                    // Step 2: Ensure mvsc2.zip arcade ROM is installed
+                    UpdateUi(
+                        HasEmbeddedRom() ? "Unpacking included ROM..." : "Checking for mvsc2.zip arcade ROM...",
+                        Path.Combine(InstallDir, @"roms\mvsc2"),
+                        35,
+                        false);
                     bool romReady = EnsureRomInstalled();
                     if (!romReady)
                     {
@@ -1265,15 +1270,42 @@ namespace MvC2Setup
                     {
                         return true;
                     }
-                    if (File.Exists(unpackedBin) && new FileInfo(unpackedBin).Length > 0)
-                    {
-                        return true;
-                    }
 
+                    // Check usual local places first (next to exe, Desktop, Downloads, Documents, drive:\roms)
                     sourceZip = FindRomAutomatically();
 
                     if (sourceZip == null)
                     {
+                        // Prepacked default: unpack embedded ROM resource with no dialog
+                        if (HasEmbeddedRom())
+                        {
+                            UpdateUi("Unpacking included ROM...", destZip, 38, false);
+                            long lastReported = -1;
+                            bool extracted = ExtractEmbeddedRom(destZip, (written, total) =>
+                            {
+                                if (total > 0 && (written == total || written - lastReported >= 4 * 1024 * 1024))
+                                {
+                                    lastReported = written;
+                                    int pct = 38 + (int)((written * 22L) / total);
+                                    string detail = string.Format(
+                                        "{0:0.0} MB / {1:0.0} MB",
+                                        written / 1048576.0,
+                                        total / 1048576.0);
+                                    UpdateUi("Unpacking included ROM...", detail, pct, false);
+                                }
+                            });
+                            if (extracted)
+                            {
+                                return true;
+                            }
+                        }
+
+                        // Only when no embedded ROM is present, accept an already-unpacked mvsc2.bin
+                        if (File.Exists(unpackedBin) && new FileInfo(unpackedBin).Length > 0)
+                        {
+                            return true;
+                        }
+
                         if (_noLaunch)
                         {
                             ShowErrorOnUiThread("No mvsc2.zip ROM found and /nolaunch prevented interactive selection.");
@@ -1329,6 +1361,89 @@ namespace MvC2Setup
                 return canonicalExe;
             }
             return Application.ExecutablePath;
+        }
+
+        private static bool HasEmbeddedRom()
+        {
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(EmbeddedRomResourceName))
+                {
+                    return s != null && s.Length > 0;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool ExtractEmbeddedRom(string destPath)
+        {
+            return ExtractEmbeddedRom(destPath, null);
+        }
+
+        private static bool ExtractEmbeddedRom(string destPath, Action<long, long> onProgress)
+        {
+            using (Stream resourceStream = Assembly.GetExecutingAssembly().GetManifestResourceStream(EmbeddedRomResourceName))
+            {
+                if (resourceStream == null || resourceStream.Length <= 0)
+                {
+                    return false;
+                }
+
+                string dir = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                string tempPath = Path.Combine(
+                    string.IsNullOrEmpty(dir) ? "." : dir,
+                    ".mvsc2.extract.zip");
+                long totalBytes = resourceStream.Length;
+                long writtenBytes = 0;
+
+                try
+                {
+                    byte[] buffer = new byte[1024 * 1024];
+                    using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, buffer.Length))
+                    {
+                        int read;
+                        while ((read = resourceStream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            fs.Write(buffer, 0, read);
+                            writtenBytes += read;
+                            if (onProgress != null)
+                            {
+                                onProgress(writtenBytes, totalBytes);
+                            }
+                        }
+                    }
+
+                    ValidateRomZip(tempPath);
+
+                    if (File.Exists(destPath))
+                    {
+                        File.Delete(destPath);
+                    }
+                    File.Move(tempPath, destPath);
+                    return true;
+                }
+                finally
+                {
+                    try
+                    {
+                        if (File.Exists(tempPath))
+                        {
+                            File.Delete(tempPath);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
         }
 
         private static string FindRomAutomatically()
